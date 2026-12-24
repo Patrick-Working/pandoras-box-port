@@ -1,0 +1,212 @@
+// pb/sdl_backend.h -- pb_sdl: the SDL3 back end of pbwin (milestone M4, docs/PORT_M4.md).
+//
+// It is the only code that sees SDL. It feeds SDL events into pbwin (mouse front end, touch front end through
+// pb::TouchMapper, keyboard, text input, lifecycle) and presents pbwin's 16-bit frame surface, scaled and letterboxed
+// (pb/frame.h), to an SDL renderer: a window's renderer, or any renderer given to it (tests use a software renderer
+// on an off-screen SDL_Surface). The core (pb_core) stays free of SDL.
+//
+// Event mapping (defaults; owner decisions are marked):
+//   mouse motion / buttons   -> InputMouseMove / InputMouseButton, window pixels -> frame pixels, clamped to the frame
+//                               (the original's full-screen cursor never left 800 x 600); SDL's touch-synthesised
+//                               mouse events are ignored (touch has its own front end)
+//   mouse wheel              -> WM_MOUSEWHEEL in multiples of 120 (fractions accumulate)
+//   finger down / move / up  -> pb::TouchMapper (tap = click, drag = drag, long press = right button)
+//   key down / up            -> WM_KEYDOWN / WM_SYSKEYDOWN ... with the Win32 virtual key of the key's position
+//                               (letters and digits by the layout's character); Android Back = VK_ESCAPE (owner)
+//   text input               -> WM_CHAR, UTF-8 converted to the language build's code page (Windows-1252);
+//                               characters without a code are dropped
+//   focus gained / lost, foreground / background  -> pbwin::SetAppActive (WM_ACTIVATEAPP: the game pauses)
+//   minimized / restored     -> pbwin::SetMinimized
+//   Alt+Enter                -> full screen on / off (APP1; the game does not see that Enter)
+//   render targets / device reset, device lost -> the texture (the renderer) is made again and the whole frame drawn (APP1)
+//   WIDE (Options::wide + OpenWide; sdl_wide.cpp, docs/PORT_WIDE.md): the housing's panels beside the frame, the small buttons it replaces
+//                               covered in the texture (never in the game's own surface), presses there kept from the game
+//   quit request, close button -> pbwin::RequestClose (WM_SYSCOMMAND SC_CLOSE: the game asks its quit question)
+//   terminating (Android), low memory -> the callbacks of Options (save on terminate is milestone M6's decision)
+#ifndef PB_SDL_BACKEND_H
+#define PB_SDL_BACKEND_H
+#include "pb/cursors.h"
+#include "pb/frame.h"
+#include "pb/movie.h"
+#include "pb/touch.h"
+#include "pb/win.h"
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace pb {
+class Directory;
+namespace housing {
+class HdUi;
+class Housing;
+struct Cover;
+struct Arrow;
+struct Picture;
+} // namespace housing
+} // namespace pb
+struct SDL_Rect;
+struct SDL_Window;
+struct SDL_Renderer;
+struct SDL_Texture;
+struct SDL_Cursor;
+union SDL_Event;
+
+namespace pbsdl {
+
+struct Options {
+	pb::ScaleMode scale = pb::ScaleMode::Fit;   // owner decision (PORT_REQUIREMENTS 5.3 item 5, 6.3)
+	bool smoothWhenNotInteger = true;           // linear filtering for non-whole factors, nearest for whole ones
+	bool textInputAlways = true;                // desktop: WM_CHAR always flows; Android: only when a text field asks
+	bool androidBackIsEscape = true;            // owner decision (PORT_REQUIREMENTS 5.1: Esc = Back)
+	pb::TouchConfig touch;                      // owner decisions (pb/touch.h)
+	std::function<void()> onTerminating;        // Android: the process is about to be killed
+	std::function<void()> onLowMemory;
+	const pb::CursorSet *cursors = nullptr;     // APP1: the game's cursor pictures (not owned); null = the system's arrow
+	bool altEnterFullscreen = true;             // APP1
+	bool wide = false;                          // WID2: the window keeps 16:9; the housing comes with OpenWide. false: nothing of it exists
+	// owner, 2026-12-24: on a PC the game goes on (clock, music, movies) when another window is clicked and stands only while it is
+	// minimized. The original stops whenever another program is in front: true (pandora.ini, PauseInBackground=1). Android: always
+#ifdef __ANDROID__
+	bool pauseInBackground = true;
+#else
+	bool pauseInBackground = false;
+#endif
+};
+
+// APP1: false when nothing may appear on the desktop (the dummy or offscreen video driver, or no video at all). A system message box
+// would be a real window even then, so message boxes go to the error output and answer with their default button.
+bool CanShowWindows();
+// a message box before or after the game's window exists (UTF-8)
+void ShowNotice(const std::string &title, const std::string &text);
+
+// Hints that must be set before SDL_Init (touch and mouse events are not synthesised from each other).
+void SetHints();
+
+struct Wide;                                    // sdl_wide.cpp
+
+class Backend : public pbwin::Platform, public pb::MovieView {
+public:
+	explicit Backend(const Options &o = Options());
+	~Backend() override;
+
+	// a real (or, with SDL_VIDEODRIVER=dummy, invisible) window with its renderer
+	bool OpenWindow(const char *title, int w, int h, bool fullscreen);
+	// WID2: builds the housing from the disc's pictures (SCREENS; null: plain panels). LABELS: the names under its buttons at the start; CHANGED is
+	// called when the player switches them. Then WideTick once a round of the game's loops, dialogs too
+	// SHARP: the file hdui (HDU1), null: none
+	void OpenWide(pb::Directory *screens, bool labels, std::function<void(bool)> changed, std::shared_ptr<const pb::housing::HdUi> sharp = nullptr,
+		bool hd = true, std::function<void(bool)> hdChanged = nullptr);   // (HD: the sharper pictures are shown; HDCHANGED: the person switched them)
+	void WideTick();
+	pb::housing::Housing *TheHousing() const;             // null in ORIGINAL
+	SDL_Texture *SideTexture(bool left) const;            // (tests)
+	const std::vector<pb::housing::Cover> &CoveredNow() const;   // (tests)
+	const std::vector<pb::housing::Arrow> &ArrowsNow() const;     // (tests)
+	struct { int x = 0, y = 0, w = 0, h = 0; } WideSafe;  // (tests) the output's part without a cut-out, in pixels, in place of what the system says
+	const pb::housing::Picture *SharpNow() const;         // (tests) the sharper layer as it is drawn, null: none
+	int WidePlant = 0;                                    // (tests) 1 .. : planted errors, sdl_wide.cpp
+	bool IsFullscreen() const;
+	void SetFullscreen(bool on);
+	// any renderer; `outW` x `outH` its output size in pixels; `window` (may be null) receives text input / capture
+	void AttachRenderer(SDL_Renderer *r, int outW, int outH, SDL_Window *window = nullptr);
+	// window size in the units of SDL's event coordinates and the output size in pixels (high-DPI)
+	void SetGeometry(int windowW, int windowH, int pixelW, int pixelH);
+	const pb::Viewport &CurrentViewport() const { return m_view; }
+	SDL_Window *Window() const { return m_window; }
+	SDL_Renderer *Renderer() const { return m_renderer; }
+	SDL_Texture *Texture() const { return m_texture; }   // (tests)
+	int CursorId() const { return m_cursorId; }           // the shape the game asked for last
+	bool CursorVisible() const { return m_cursorVisible; }
+	SDL_Cursor *GameCursor() const { auto it = m_cursorCache.find(m_cursorId); return it == m_cursorCache.end() ? nullptr : it->second; }   // made from the game's picture, or null
+	double CursorScale() const;                           // the frame's factor in window units
+	Options &Opts() { return m_opt; }
+
+	// VID1 (pb::MovieView): the movie's picture over the frame, in full colour, scaled with it. The parts of the frame named by the function of
+	// SetMovieCovers (the game's open dialogs) stay above it
+	void ShowMovie(const std::vector<uint32_t> &xrgb, int w, int h, const pb::Rect &place) override;
+	void HideMovie() override;
+	const std::vector<uint32_t> &MoviePixels() const { return m_movie; }   // (tests) empty: no movie
+	void SetMovieCovers(std::function<std::vector<pb::Rect>()> f) { m_covers = std::move(f); }
+
+	void HandleEvent(const SDL_Event &e);   // one SDL event into pbwin (Pump calls it)
+
+	// pbwin::Platform
+	uint64_t NowMs() override;
+	void Sleep(uint32_t ms) override;
+	void Pump() override;
+	void Wait(uint32_t timeoutMs) override;
+	void Wake() override;
+	void Present(const pb::Surface &screen, const pb::Rect &dirty) override;
+	void CursorChanged(int resourceId, bool visible) override;
+	void MouseCaptureChanged(bool captured) override;
+	void WarpMouse(int x, int y) override;
+	void Minimize() override;
+	void TextInputWanted(bool on) override;
+	int MessageBox(const std::string &text, const std::string &caption, pbwin::UINT type) override;
+	uint32_t NextDeadline() override;
+	bool RealClock() override { return true; }   // EVT2: real time passes while a window repaints itself (no paint step)
+
+private:
+	bool ToFrame(double wx, double wy, int *fx, int *fy) const;
+	void Redraw();
+	void UpdateGeometryFromWindow();
+	bool Upload(const pb::Surface &screen, const pb::Rect &dirty);   // false: no texture could be made
+	void RestoreRenderer(bool newRenderer);
+	void ApplyCursor();
+	void DrawMovie(bool nearest);
+	void DropCursors();
+	bool WidePointer(const SDL_Event &e);                 // true: the housing's, the game must not get it
+	void WideShow(bool draw);
+	void WideGeometry();
+	void WideCovers(const pb::Surface &screen, const pb::Rect &fresh, bool all);
+	void WideDraw();
+	void WideSharp();                                      // HDU1: the sharper layer, right over the game's picture
+	void WideShown(const SDL_Rect &r, const uint16_t *px, int stride);   // R of the frame's texture has got these pixels (STRIDE: from line to line)
+	bool WideSeeArrows(const pb::Surface &screen);
+	void WideMenu();                                         // ALN1: the menu's box
+	uint16_t WidePixel(const pb::Surface &screen, int x, int y) const;   // the frame's, without the game's small drop-down
+	void WideHideMenu();
+	void WideArrows();                                       // ALN1: the tray arrows, large
+	void WideAim(int *x, int *y, bool press) const;          // a place near a tray arrow -> the arrow
+	void WideLetGo();
+	pb::TouchConfig WideTouch() const;                    // the touch rules of the WIDE view (pb/touch.h)
+	void WideLoupe();
+	void WideReturn();                                    // the app is in front again
+	void WidePark();
+	void WideDropTextures();
+	std::unique_ptr<Wide> m_wide;
+	std::map<int, SDL_Cursor *> m_cursorCache;   // by resource id, for the present scale
+	double m_cursorCacheScale = 0;
+	int m_cursorId = 0;
+	bool m_cursorVisible = true;
+	int m_swallowUp = -1;   // the scancode of the Enter that switched the full screen
+	Options m_opt;
+	SDL_Window *m_window = nullptr;
+	SDL_Renderer *m_renderer = nullptr;
+	SDL_Texture *m_texture = nullptr;
+	SDL_Texture *m_movieTexture = nullptr;
+	std::vector<uint32_t> m_movie;                  // the picture itself: a new texture gets it again
+	int m_movieW = 0, m_movieH = 0;                 // 0: no movie
+	pb::Rect m_moviePlace{};
+	std::function<std::vector<pb::Rect>()> m_covers;
+	bool m_ownWindow = false;
+	int m_winW = 0, m_winH = 0, m_pixW = 0, m_pixH = 0;
+	pb::Viewport m_view;
+	pb::TouchMapper m_touch;
+	float m_wheelAcc = 0;
+	uint32_t m_wakeEvent = 0;
+	bool m_textOn = false;
+	bool m_textWanted = false;
+	int m_frameW = 800, m_frameH = 600;
+};
+
+// Win32 virtual key for an SDL scancode (letters and digits through the layout's key code); side 0 / 1 / 2;
+// extended = the Win32 extended-key flag (bit 24 of the key lParam). 0 = no virtual key.
+unsigned VirtualKey(int scancode, int keycode, int *side, bool *extended);
+// UTF-8 -> bytes of Windows-1252 (characters without a code are dropped)
+std::string Utf8ToCp1252(const char *utf8);
+
+} // namespace pbsdl
+#endif

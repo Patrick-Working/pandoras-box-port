@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- up to Android 11: the players are backed up, the game's files copied from the disc never -->
+<full-backup-content>
+    <exclude domain="file" path="disc" />
+</full-backup-content>

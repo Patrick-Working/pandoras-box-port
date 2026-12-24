@@ -1,0 +1,18 @@
+// AND1 (docs/PORT_ANDROID.md); started by build.py, which passes the folders
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    plugins {
+        id 'com.android.application' version '8.7.3'
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'pandoras-box-port'
+include ':app'

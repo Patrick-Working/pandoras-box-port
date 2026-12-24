@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- from Android 12 on: the same as backup.xml -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="disc" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="disc" />
+    </device-transfer>
+</data-extraction-rules>

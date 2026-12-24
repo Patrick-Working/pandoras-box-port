@@ -1,0 +1,53 @@
+// AND1 (docs/PORT_ANDROID.md). The native libraries are built before by ../build.py; SDL's Java part is compiled from SDL's own source folder
+plugins {
+    id 'com.android.application'
+}
+
+def need = { String n ->
+    if (!project.hasProperty(n)) throw new GradleException("start it with port/android/build.py (missing: ${n})")
+    project.property(n).toString()
+}
+def out = need('pbOut')
+def abi = need('pbAbi')
+layout.buildDirectory = file("${out}/gradle/${abi}")
+
+// the test key lies outside the repository (build.py makes it once)
+def key = new Properties()
+file(need('pbKey')).withInputStream { key.load(it) }
+
+android {
+    namespace = 'org.pbport.game'
+    compileSdk = 35
+    buildToolsVersion = '34.0.0'
+    ndkPath = need('pbNdk')   // (for taking the symbols out of the libraries)
+    defaultConfig {
+        applicationId = 'org.pbport.game'
+        minSdk = 26
+        targetSdk = 35
+        versionCode = need('pbCode') as int
+        versionName = need('pbVersion')
+        ndk { abiFilters.add(abi) }
+    }
+    signingConfigs {
+        test {
+            storeFile = file(key.getProperty('file'))
+            storePassword = key.getProperty('password')
+            keyAlias = key.getProperty('alias')
+            keyPassword = key.getProperty('password')
+        }
+    }
+    buildTypes {
+        debug { signingConfig = signingConfigs.test }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+    sourceSets.main {
+        java.srcDirs = ['src/main/java', "${need('pbSdl')}/android-project/app/src/main/java"]
+        res.srcDirs = ['src/main/res', "${out}/generated/res"]
+        assets.srcDirs = ["${out}/generated/assets"]
+        jniLibs.srcDirs = ["${out}/jni"]
+    }
+    lint { abortOnError = false }
+}

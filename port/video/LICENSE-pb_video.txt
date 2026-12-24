@@ -1,0 +1,11 @@
+pb_video - the movie decoder of pb_game
+
+This library contains the Indeo Video 5 decoder of FFmpeg 7.1 (https://ffmpeg.org), and nothing else of FFmpeg.
+FFmpeg is licensed under the GNU Lesser General Public License, version 2.1 or later: see COPYING.LGPLv2.1 beside this file.
+
+It is a separate file so that you can replace it: pb_game loads it while it runs. To build your own, you need
+  * the FFmpeg 7.1 source, unchanged: https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+    (whoever passes this library on must also offer that source, for example as a copy beside the download);
+  * build-ffmpeg.sh (the exact configuration), pb_video.c and pb_video.h (the whole of our code in the library),
+    in the folder port/video of the program's source.
+Without the library the program works; the movies are skipped.

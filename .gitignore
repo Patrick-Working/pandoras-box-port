@@ -1,0 +1,9 @@
+build/
+third_party/ffmpeg/
+*.iso
+*.bin
+*.img
+cd/
+DATA/
+*.apk
+*.zip
