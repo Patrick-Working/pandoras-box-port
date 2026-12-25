@@ -1,37 +1,123 @@
 # Pandora's Box Port
 
-An unofficial 64-bit port of the 1999 puzzle game *Pandora's Box* for today's Windows PCs and Android. It is a hobby project, not made or supported by
-Microsoft. **No game files are included or offered:** you need your own Pandora's Box disc, or an image of it.
+**The 1999 puzzle game *Pandora's Box*, running natively on today's Windows PCs and on Android: in widescreen, by touch, and with sharper pictures.**
 
-All ten puzzle types, the story, sound and movies work. This is a test version: please expect rough edges and
-[report what goes wrong](../../issues).
+[**Download**](../../releases) · [Get started](#get-started) · [PC: Original or HD](#on-a-pc-original-or-hd) · [Android](#on-android-widescreen) · [What it adds](#what-it-adds) · [Questions](#questions-and-answers) · [Report a problem](../../issues)
 
-## Download
+![The main menu on an Android phone](screenshots/main-menu.jpg)
 
-See [Releases](../../releases).
+This is an unofficial hobby project, not made or supported by Microsoft. **It contains no game files and does not offer any:** you need your own Pandora's
+Box disc, or an image of it. It is still a test version, so expect a rough edge here and there.
 
-**Windows (64-bit, Windows 10 or later).** Unpack the zip, put an image of your disc (`.iso`, `.bin` or `.img`) or the disc's `DATA` folder into the
-folder, and start `pb_game.exe`. With the disc itself in a drive you need neither. `Start in the wide view.cmd` shows the widescreen view with large
-buttons. `README.txt` in the zip has the details.
+## The game
 
-**Android (8 or later, 64-bit ARM).** Copy an image of your disc to the phone, install the APK, start the app and choose the image. It copies about 540 MB
-once; after that you no longer need the image. The app goes on the internet only when you paste a URL yourself.
+Pandora's box has been opened and the tricksters are loose. You travel from city to city, solve puzzles to find the pieces of the box, and catch the
+tricksters one by one. If you only want puzzles, *Puzzles Only* lets you pick them freely.
 
-**Fingers, in the wide view.** Two fingers enlarge a puzzle's picture up to three times; then one finger slides it, and a tap with two fingers shows all of it again (with a
-mouse: Ctrl and the wheel). Lists and long texts are swiped. While a finger carries a piece, the panel on the left shows the place under it. The Rotate button also
-turns the piece that has just snapped back, and a second finger can press it while the first one carries a piece. On Android the Back key closes the box in front. Names under
-the round buttons: Menu, *Button Labels*.
+All of it works: the story, all ten puzzle types, the tutorial, the gallery, sound, music and movies.
 
-**Sharper pictures (new, for trying out).** On Android the menu's row *Process HD Textures Now* makes sharper pictures of the buttons, boxes, map and cities on the
-phone itself, from your own copy of the game: *Interface Only* takes roughly half an hour, *Everything* one to two hours or more, depending on the phone. It goes on in the
-background, so Android may ask whether the app can show notifications (you can say no); it rests when the phone gets warm and can be stopped at any time. On Windows and Android
-*Load HD Pack* loads such pictures from a file or a URL of your own. No pack is offered here, because the pictures are the game's art. The puzzles' own pictures stay as they are.
+**The ten puzzle types:** Find and Fill · Focus Point · Image Hole · Interlock · Jesse's Strips · Lens Bender · Outer Layer · Overlap · Rotascope · Slices
 
-Neither file is signed by a known publisher, so Windows and Android warn about it.
+## On a PC: Original or HD
 
-## Building on Windows
+Both are in the same program. **Original** is the picture of 1999, in its 4:3 shape. **HD** is the wide view with sharper pictures, large buttons and
+clear texts.
 
-You need [MSYS2](https://www.msys2.org) and, in its MINGW64 shell:
+| Original | HD |
+|---|---|
+| ![Main menu, original](screenshots/pc-main-menu-original.jpg) | ![Main menu, HD](screenshots/pc-main-menu-hd.jpg) |
+| ![World map, original](screenshots/pc-world-map-original.jpg) | ![World map, HD](screenshots/pc-world-map-hd.jpg) |
+| ![Istanbul, original](screenshots/pc-istanbul-original.jpg) | ![Istanbul, HD](screenshots/pc-istanbul-hd.jpg) |
+| ![Close-up, original](screenshots/pc-close-up-original.jpg) | ![Close-up, HD](screenshots/pc-close-up-hd.jpg) |
+
+The Windows version cannot make the sharper pictures itself yet. It loads a set of your own; without one the wide view shows the game's pictures as they are.
+
+## On Android: widescreen
+
+The picture fills the phone from edge to edge, and everything is large enough for a finger. The panel on the left shows the place your thumb covers.
+
+![Outer Layer on a phone](screenshots/outer-layer.jpg)
+*Outer Layer: the panel shows the tile being placed*
+
+![Find and Fill on a phone](screenshots/find-and-fill.jpg)
+*Find and Fill: the panel enlarges the place under the finger*
+
+## What it adds
+
+**A wide view.** The game's 4:3 picture stays whole. Beside it, wooden side panels in the game's own style hold large buttons, the clock and the notes, on
+screens from 16:9 to 20:9. Texts are drawn afresh at your screen's resolution. Prefer it as it was? The original view is still there.
+
+**Made for fingers.**
+
+- Drag pieces directly. The panel on the left shows what is under your finger, so you still see the place your thumb covers.
+- In Find and Fill that place is enlarged while you aim. Lift the finger to fill, and tap *Undo* if you missed.
+- Two fingers enlarge the puzzle up to three times. One finger then slides it, and a tap with two fingers shows all of it again.
+- Swipe through lists and long texts. A second finger can press *Rotate* while the first one carries a piece.
+
+**Sharper pictures (optional).** On Android the app can redraw the buttons, boxes, map and cities in higher resolution, on the phone itself and from your
+own copy of the game. The screenshots here use such pictures. The puzzles' own pictures stay as they are.
+
+**Quick.** Screens appear complete, and from the second start on the main menu is there in about a second on a 2018 phone.
+
+## Get started
+
+You need the disc, or an image of it (`.iso`, `.bin` or `.img`).
+
+### Windows 10 or later, 64-bit
+1. Download the `win64.zip` from [Releases](../../releases) and unpack it.
+2. Put your disc image, or the disc's `DATA` folder, into the same folder. With the disc itself in a drive you can skip this.
+3. Start `pb_game.exe`, or `Start in the wide view.cmd` for the widescreen view.
+
+`README.txt` in the zip has the details.
+
+### Android 8 or later, 64-bit ARM
+1. Copy your disc image to the phone.
+2. Download the APK, which is linked in the notes of the [latest release](../../releases), and install it.
+3. Start the app and choose the image. It copies about 540 MB once; after that you no longer need the image.
+
+Windows and Android warn about the files because no known publisher has signed them.
+
+### Sharper pictures on Android
+Open *Menu* and choose *Process HD Textures Now*. *Interface Only* takes roughly half an hour, *Everything* one to two hours or more, depending on the phone.
+It goes on in the background, rests when the phone gets warm, and can be stopped at any time. Android may ask whether the app can show notifications; you can
+say no.
+
+*Load HD Pack*, on Windows and Android, loads such pictures from a file or a URL of your own. No pack is offered here, because the pictures are the game's art.
+
+## Controls in the wide view
+
+| | Touch | Mouse |
+|---|---|---|
+| Move a piece | Drag | Drag, or click as in the original |
+| Enlarge the puzzle | Two fingers apart | Ctrl and the wheel |
+| Show all of it again | Tap with two fingers | Ctrl and the wheel |
+| Turn a piece | *Rotate*, also with a second finger | *Rotate*, or the right button |
+| Scroll a list or text | Swipe | Scroll bar |
+| Close a box | Its button, or Android's Back key | Its button |
+
+Names under the round buttons are switched in *Menu*, *Button Labels*.
+
+## Questions and answers
+
+**Where can I get the game?** Not here. The port works with your own disc and names no place to download one.
+
+**Does it go on the internet?** Only when you paste a URL yourself.
+
+**Will an update delete my players?** No. On Android, install the new version over the old one; do not uninstall first.
+
+**Does it work on a Mac, Linux or an iPhone?** There are no downloads for those. The game's code is separate from the platform's, so such ports are possible.
+
+**Something looks or plays wrong. What now?** Please [open an issue](../../issues) with the version (*Options*, *Port Info*), your device, what you did, and a
+screenshot if you can.
+
+## Known faults
+- With sharper pictures on, the lower frame of a help box may now and then look soft. Opening the box again should put it right.
+- Without them, help pages that contain pictures scroll less smoothly than the others.
+- On Android the picture was once seen starting a little too low, with a black strip above it. Starting the app again put it right.
+
+## Building it yourself
+
+On Windows you need [MSYS2](https://www.msys2.org) and, in its MINGW64 shell:
 
 ```
 pacman -S mingw-w64-x86_64-{gcc,cmake,ninja,sdl3,freetype,libpng,zlib}
