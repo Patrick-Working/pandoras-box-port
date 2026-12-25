@@ -68,6 +68,11 @@ public:
 	// underline / strike-out rectangles relative to the baseline (y down), from the font's post / OS/2 tables
 	void UnderlinePos(int &top, int &thickness) const { top = m_ulTop; thickness = m_ulThick; }
 	void StrikeoutPos(int &top, int &thickness) const { top = m_soTop; thickness = m_soThick; }
+	// TXT1 (pb/text_view.h): the same character smooth, without hinting, for an output with SX x SY pixels to one of the game: 256 levels, its left
+	// edge PHASE (0 .. 1) of an output pixel right of the pen. False: nothing to draw
+	struct Smooth { int left = 0, top = 0, width = 0, rows = 0; std::vector<uint8_t> level; };
+	bool SmoothOf(uint8_t ch, double sx, double sy, double phase, Smooth &out);
+	double NaturalAdvance(uint8_t ch);                                // in pixels of the game, not rounded, the bold one with its extra
 private:
 	friend std::shared_ptr<Realized> Realize(const Request &r);
 	Realized() = default;
@@ -83,6 +88,8 @@ private:
 	bool m_haveGlyph[2][256] = {};
 	Glyph m_glyph[2][256];                 // [0] mono, [1] antialiased
 	void *m_size = nullptr;                // FT_Size of this ppem
+	void *m_smooth = nullptr;              // (TXT1) FT_Size of m_smoothX x m_smoothY
+	long m_smoothX = 0, m_smoothY = 0;
 };
 
 // ---- the font table (AddFontMemResourceEx / AddFontResourceEx: process-private)

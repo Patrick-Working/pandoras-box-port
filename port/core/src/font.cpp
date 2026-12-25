@@ -334,6 +334,7 @@ Smoothing GetSmoothing()
 Realized::~Realized()
 {
 	if (m_size) FT_Done_Size((FT_Size)m_size);
+	if (m_smooth) FT_Done_Size((FT_Size)m_smooth);
 }
 
 static void CellFor(const Face &f, int ppem, int &asc, int &desc)
@@ -575,6 +576,56 @@ void Realized::Render(uint8_t ch, bool aa, Glyph &gl)
 			int lv = ss == 1 ? n * 16 : n;
 			gl.coverage[(size_t)y * w + x] = (uint8_t)(lv == 1 ? 0 : lv);
 		}
+}
+
+// ---------------------------------------------------------------- TXT1: smooth, at the size of the output
+
+constexpr double kBold = .9;                 // pixels of the game a bold letter is wider (GDI: 1, on its one-pixel stems)
+constexpr double kThick = .18;               // and every letter a little: the game's stems are whole pixels, the font's own would look thin beside them
+
+double Realized::NaturalAdvance(uint8_t ch)
+{
+	if (!m_face) return 0;
+	std::lock_guard<std::mutex> g(L().lock);
+	FT_Fixed a = 0;
+	if (FT_Get_Advance(m_face->ft, GlyphIndex(m_face->ft, ch), FT_LOAD_NO_SCALE, &a)) return Advance(ch);
+	return (double)a * m_ppem / m_face->upem + (m_bold ? kBold : 0);
+}
+
+bool Realized::SmoothOf(uint8_t ch, double sx, double sy, double phase, Smooth &out)
+{
+	out = Smooth();
+	if (!m_face) return false;
+	std::lock_guard<std::mutex> g(L().lock);
+	FT_Face ft = m_face->ft;
+	const long w = std::lround(m_ppem * sx * 64), h = std::lround(m_ppem * sy * 64);
+	if (w < 64 || h < 64 || w > 64 * 2000 || h > 64 * 2000) return false;
+	if (!m_smooth) {
+		FT_Size z = nullptr;
+		if (FT_New_Size(ft, &z)) return false;
+		m_smooth = z;
+		m_smoothX = m_smoothY = 0;
+	}
+	FT_Activate_Size((FT_Size)m_smooth);
+	if (w != m_smoothX || h != m_smoothY) {
+		if (FT_Set_Char_Size(ft, w, h, 72, 72)) return false;
+		m_smoothX = w;
+		m_smoothY = h;
+	}
+	if (FT_Load_Glyph(ft, GlyphIndex(ft, ch), FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) || ft->glyph->format != FT_GLYPH_FORMAT_OUTLINE || !ft->glyph->outline.n_points) return false;
+	FT_Outline &o = ft->glyph->outline;
+	FT_Outline_EmboldenXY(&o, std::lround((kThick + (m_bold ? kBold : 0)) * sx * 64), std::lround(kThick / 2 * sy * 64));
+	FT_Outline_Translate(&o, std::lround(phase * 64), 0);
+	if (FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_NORMAL)) return false;
+	const FT_Bitmap &b = ft->glyph->bitmap;
+	if (!b.width || !b.rows || b.pitch < 0) return false;
+	out.left = ft->glyph->bitmap_left;
+	out.top = ft->glyph->bitmap_top;
+	out.width = (int)b.width;
+	out.rows = (int)b.rows;
+	out.level.resize((size_t)b.width * b.rows);
+	for (unsigned y = 0; y < b.rows; y++) std::copy_n(b.buffer + (size_t)y * (size_t)b.pitch, b.width, out.level.begin() + (ptrdiff_t)((size_t)y * b.width));
+	return true;
 }
 
 } // namespace font

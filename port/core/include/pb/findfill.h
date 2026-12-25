@@ -224,6 +224,15 @@ public:
 	int CollageOnMouse(pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp);   // CCollage::OnMouse 0x49b330 (M34: with the scroll arrows)
 	void ReplaceSolution(Solution *n);         // `if (n != m_solution) { delete m_solution; m_solution = n; UpdateCursor(0, 0); }`
 
+	// PAN1, the port's own (the WIDE view's button Undo; the exe has nothing of it): what each fill, erase and Clear All of this puzzle has changed in
+	// the grid. A found picture, Restart and a load begin anew, so no step ever meets other regions than its own. Nothing is kept unless g_keepUndo
+	struct Before { std::vector<std::pair<uint32_t, uint32_t>> runs; std::vector<uint16_t> was; };   // {first cell, how many}
+	std::vector<Before> m_before;
+	std::vector<uint16_t> BeforeFill() const;  // the grid as it is (empty: nothing is kept)
+	void Remember(const std::vector<uint16_t> &was);
+	bool CanTakeBack() const { return !m_before.empty() && m_collage && !m_solution && !m_finished && !(m_flags & 0x18); }
+	bool TakeBack();                           // one step; the tool, the clock, the lesson's step and the hint stay as they are
+
 	bool m_finished = false;                   // +0x154
 	Surface m_art[3];                          // +0x158 patterns.jpg, 301.bmp / 301f.bmp, tray2.bmp (only the drawing reads them)
 	std::unique_ptr<Solution> m_solution;      // +0x164
@@ -233,7 +242,10 @@ public:
 	int m_lessonStep = 0;                      // +0x178
 	int m_cursorId = 0;                        // +0x17c
 };
+constexpr int kTraysWidth = 0xb9;               // PAN1: the pictures to look for stand left of it, the picture begins there
 FindFillObject *Live();                        // the open puzzle when it is a Find and Fill puzzle (g_005bb648)
+extern bool g_keepUndo;                        // PAN1: set by the WIDE view's housing, never in ORIGINAL
+extern int g_undoPlant;                        // tests only: 1 a found picture can be undone, 2 Restart keeps the steps, 3 Clear All is no step, 4 the tool changes
 // TU 58's globals: g_005bb650 the view clock, g_005bb658 the next hint colour index (no Restart, no new puzzle resets it)
 double &ViewClock();
 int &HintColour();

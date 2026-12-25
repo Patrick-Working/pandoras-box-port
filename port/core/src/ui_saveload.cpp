@@ -4,6 +4,7 @@
 #include "pb/game_state.h"
 #include "pb/media.h"
 #include "pb/puzzle.h"
+#include "pb/wide_frames.h"
 
 #include <algorithm>
 #include <cstring>
@@ -74,6 +75,31 @@ void FillList(GameState &g, CListBox *list, std::vector<std::unique_ptr<std::str
 	list->ScrollToSelection();
 	if (CScreen *s = FW().Scr(list->m_nScreenId)) InvalidateRect(s->m_hWnd, &list->m_rc, 0);
 }
+
+// ---- PORT (UIX1, docs/PORT_SIZES.md): the wide view's larger OPTIONS, SAVE and LOAD. The box is the disc's 700.bmp, 34 rows longer: the leather under its
+// field, which is plain there, goes on, so that buttons of 48 have room
+constexpr int kBoxButtons = 468;                // (the upper edge of the row of buttons)
+// its row of buttons: three places of one width; LEFT, MIDDLE, RIGHT an id or 0
+void BoxButtons(unsigned left, unsigned middle, unsigned right, int top = kBoxButtons)
+{
+	const unsigned id[3] = {left, middle, right};
+	for (int k = 0; k < 3; k++)
+		if (CButton *b = id[k] ? Btn(id[k]) : nullptr) wideframes::LargerButton(*b, RECT{12 + 156 * k, top, 158 + 156 * k, top + wideframes::kButtonH});
+}
+// the lists: rows of 50 and more, the arrows as in the main menu (46). SAVE's field is 28 rows longer still, so that the name's field is as high as a row (52)
+constexpr int kBoxBar = 38, kBoxArrow = 46, kSaveMore = 28, kSaveName = 52, kSaveRail = 15, kField = 57;
+void BoxList(CListBox &l, const RECT &r, int row, int rows)
+{
+	const int h = r.bottom - r.top;
+	const bool larger = wideframes::LargerList(l, h, kBoxBar, kBoxArrow);
+	l.m_wideRow = row;
+	l.m_wideEm = 0;
+	l.SetItemCallback(wideframes::NameItem, wideframes::kNameMost, 0x6aabec);
+	l.m_rowHeight = row;
+	l.m_rc = r;
+	const int top = r.top + (h - row * rows) / 2;
+	l.m_rcInner = RECT{59, top, r.right - (larger ? kBoxBar : 0x17) - 4, top + row * rows};
+}
 } // namespace
 
 // ================================================================ CLoadDlg
@@ -86,6 +112,7 @@ public:
 		m_pList = dynamic_cast<CListBox *>(FW().Obj(0x2be));
 		if (!m_pList) return h;
 		m_pList->SetItemCallback(TextItemCallback, 0x10, 0x6aabec);
+		if (g_wideScreens) BoxList(*m_pList, RECT{43, kField, 438, kField + 390}, 55, 7);
 		m_pList->Clear();
 		m_names.clear();
 		MoveText(Btn(0x2c1), 0, 2);
@@ -98,8 +125,14 @@ public:
 			if (CButton *b = Btn(0x2c0)) { b->f2dd = false; if (b->m_bShown) b->Invalidate(); MoveText(b, 0, 2); }
 			ListSelect(m_pList, 0);
 		}
+		if (g_wideScreens) {
+			HFONT none = nullptr;
+			wideframes::NameLetters(*m_pList, m_names, nullptr, none, 0);
+			BoxButtons(0x2c2, 0x2c0, 0x2c1);
+		}
 		return h;
 	}
+	void Wider(CScreen &content) override { wideframes::LongerScreen(content, 475, wideframes::kBoxMore); }
 	bool Destroy() override   // 0x43e500 (one body for both dialogs)
 	{
 		CScrDialog::Destroy();
@@ -190,6 +223,7 @@ public:
 		if (!m_pList || !m_pEdit) { if (scr) scr->m_busy = false; return h; }   // PORT: the original crashed on a missing object
 		m_pEdit->Limit(0x1e);
 		m_pList->SetItemCallback(TextItemCallback, 0x10, 0x6aabec);
+		if (g_wideScreens) WidePlaces();
 		m_pList->Clear();
 		m_names.clear();
 		MoveText(Btn(0x2c1), 0, 2);
@@ -207,6 +241,7 @@ public:
 		}
 		int sel = m_pList->m_nSel;
 		std::string t = (sel < 0 || m_pList->m_items.empty() || !ItemName(m_pList, sel)) ? LangString(0x14) : *ItemName(m_pList, sel);
+		if (g_wideScreens) BoxButtons(0x2c3, 0x2c0, 0x2c1, kBoxButtons + kSaveMore);
 		if (scr) scr->m_busy = false;
 		InvalidateRect(m_hWnd, nullptr, 0);
 		UpdateWindow(m_hWnd);
@@ -216,9 +251,33 @@ public:
 		if (scr) scr->SetFocusObject(0x2e5);
 		return h;
 	}
+	// PORT (UIX1): the box longer by KSAVEMORE rows in its field and by the leather under it; the rail under the name's field, a part of a picture of its own
+	// (0x2f6: field, rail and list together), goes into the background at its new place
+	void Wider(CScreen &content) override
+	{
+		wideframes::LongerScreen(content, {{250, kSaveMore}, {475, wideframes::kBoxMore}});
+		auto *b = dynamic_cast<CBitmap *>(FW().Obj(0x2f6));
+		if (!b || !b->m_image.HasPixels() || content.m_pieces.empty()) return;
+		const int top = kField + kSaveName;
+		wideframes::Piece(content.m_pieces, b->m_image, 43, top - 24, RECT{43, top, 439, top + kSaveRail});
+		Surface t;
+		if (wideframes::Compose(t, content.m_surf88.Width(), content.m_surf88.Height(), nullptr, content.m_pieces)) content.m_surf88 = t;
+		b->m_bShown = false;
+	}
+	void WidePlaces()
+	{
+		const int top = kField + kSaveName + kSaveRail;
+		BoxList(*m_pList, RECT{43, top, 438, top + 351}, 50, 7);
+		m_pEdit->m_rc = RECT{43, kField, 438, kField + kSaveName};
+		MoveWindow(m_pEdit->m_hEdit, 43, kField, 438 - 43, kSaveName, 0);
+	}
+	void WideLetters() { if (g_wideScreens && m_pList && m_pEdit) wideframes::NameLetters(*m_pList, m_names, m_pEdit, m_nameFont, 59 - 43); }
 	bool Destroy() override   // 0x43e500
 	{
+		if (m_nameFont) SendMessageA(m_pEdit->m_hEdit, WM_SETFONT, 0, 0);
 		CScrDialog::Destroy();
+		if (m_nameFont) DeleteObject(m_nameFont);
+		m_nameFont = nullptr;
 		if (m_pList) m_pList->Clear();
 		m_pList = nullptr;
 		m_names.clear();
@@ -257,6 +316,9 @@ public:
 					if (msg.wParam != VK_ESCAPE) DispatchMessageA(&msg);
 					else PostMessageA(f.mainWnd, WM_SYSCOMMAND, SC_CLOSE, 0);
 					break;
+				case PB_WM_BACK:                                       // PORT (LST2)
+					PressBack(*this);
+					break;
 				case PB_WM_ENDMODAL:
 					fc = (int)msg.wParam;
 					CloseDialog(this);
@@ -277,6 +339,7 @@ public:
 	}
 	void OnNameChanged()   // 0x43e710
 	{
+		WideLetters();
 		std::string name = TrimLeft(m_pEdit->GetText());
 		if (name.empty()) {
 			SetDisabled(Btn(0x2c3), true);
@@ -409,6 +472,7 @@ public:
 	}
 	CListBox *m_pList = nullptr;
 	CEditBox *m_pEdit = nullptr;
+	HFONT m_nameFont = nullptr;                                // PORT (UIX1)
 	std::vector<std::unique_ptr<std::string>> m_names;
 };
 
@@ -470,7 +534,27 @@ public:
 		if (CButton *w = Btn(0x2d3)) w->SetHover(g.timerOption);
 		for (unsigned id : {0x2cbu, 0x2ccu, 0x2cdu, 0x2bfu, 0x2c1u}) MoveText(Btn(id), 0, 2);
 		if (CScreen *scr = FW().Scr(m_screenId)) scr->AddObject(0x2cb);
+		if (g_wideScreens) WidePlaces();
 		return h;
+	}
+	void Wider(CScreen &content) override { wideframes::LongerScreen(content, 475, wideframes::kBoxMore); }
+	void WidePlaces()   // PORT (UIX1): the three switches 67 apart (a finger's place), under them the three buttons
+	{
+		constexpr int em = 30;
+		for (int k = 0; k < 3; k++) {
+			const int y = 96 + 67 * k;
+			if (CButton *w = Btn(0x2d1 + (unsigned)k)) wideframes::LargerStrip(*w, 368, y, 1.45);
+			if (auto *t = dynamic_cast<CText *>(FW().Obj(0x2c6 + (unsigned)k))) {
+				t->SetFont(MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -em));
+				t->SetRect(RECT{76, y - 24, 320, wideframes::BaseLine(y, em) + 5});   // (the baseline is five above the lower edge)
+			}
+			if (CButton *b = Btn(0x2cb + (unsigned)k)) wideframes::LargerButton(*b, RECT{124, 275 + 57 * k, 358, 275 + 57 * k + wideframes::kButtonH});
+		}
+		if (CButton *b = Btn(0x2cb)) {                               // (the disc's license is in there, too)
+			b->m_label = "Port Info";
+			b->m_status = "Click to read about this port.";
+		}
+		BoxButtons(0x2bf, 0, 0x2c1);
 	}
 	void OnOk()   // 0x427820 (command 0x2bf, Apply)
 	{
@@ -508,7 +592,7 @@ void RegisterSaveLoadCommands()   // AppInit: 0x2c0 CmdDelete 0x415220, 0x2c2 Cm
 {
 	ScreenFramework &f = FW();
 	f.commands[0x2bf] = [](int) { if (g_options) g_options->OnOk(); };                       // 0x415260
-	f.commands[0x2cb] = [](int) { ShowEulaDialog(); };      // 0x415270 (PUN1, ui_eula.cpp)
+	f.commands[0x2cb] = [](int) { if (g_wideScreens) ShowPortInfo(); else ShowEulaDialog(); };      // 0x415270 (PUN1, UIX1: ui_eula.cpp)
 	f.commands[0x2cc] = [](int) { ShowCreditsDialog(); };   // 0x415280 (APP1, ui_about.cpp)
 	f.commands[0x2cd] = [](int) { ShowAboutDialog(); };     // 0x415290
 	f.commands[0x2c0] = [](int) { if (g_load) g_load->DeleteSelected(); else if (g_save) g_save->DeleteNamed(); };

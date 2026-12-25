@@ -2,6 +2,7 @@
 // CBasePuzzle (TU 37), the launcher (TU 16), the timer display (TU 30), the frame screens (TU 22) and the frame commands (TU 6,
 // 0x427150). Every function names the address it mirrors; "PORT:" marks a deviation.
 #include "pb/puzzle.h"
+#include "pb/wide_frames.h"
 #include "pb/media.h"
 #include "pb/rotascope.h"
 #include "pb/focuspoint.h"
@@ -550,7 +551,7 @@ void CBasePuzzle::PaintOverlays(HDC hdc)   // 0x46f9c0 (partial row, proven equi
 		SetBkColor(hdc, 0);
 		SetBkMode(hdc, TRANSPARENT);
 		HGDIOBJ old = SelectObject(hdc, (HGDIOBJ)m_fontBanner);
-		TextOutA(hdc, (rc.right - rc.left) / 2, rc.bottom - rc.top - 5, m_textContinue.data(), (int)m_textContinue.size());
+		wideframes::EdgedText(hdc, (rc.right - rc.left) / 2, rc.bottom - rc.top - 5, m_textContinue.data(), (int)m_textContinue.size(), 0x2d87e0);
 		SelectObject(hdc, old);
 	}
 	int lh = m_tipLayout.LineHeight();
@@ -574,7 +575,7 @@ void CBasePuzzle::PaintOverlays(HDC hdc)   // 0x46f9c0 (partial row, proven equi
 			int y = m_tipPos.y;
 			for (int i = 0; i < m_tipLayout.GetLineCount(); i++, y += lh + 4)
 				if (m_tipLayout.GetLineLength(i) != 1)
-					TextOutA(hdc, m_tipPos.x, y, m_tipText.data() + m_tipLayout.GetLineStart(i), m_tipLayout.GetLineLength(i));
+					wideframes::EdgedText(hdc, m_tipPos.x, y, m_tipText.data() + m_tipLayout.GetLineStart(i), m_tipLayout.GetLineLength(i), 0xc9e1f9);
 			SelectObject(hdc, old);
 		}
 	} else if (!m_tipText.empty()) {
@@ -590,7 +591,7 @@ void CBasePuzzle::PaintOverlays(HDC hdc)   // 0x46f9c0 (partial row, proven equi
 		int y = m_promptPos.y, plh = m_promptLayout.LineHeight();
 		for (int i = 0; i < m_promptLayout.GetLineCount(); i++) {
 			if (m_promptLayout.GetLineLength(i) != 1)
-				TextOutA(hdc, m_promptPos.x, y, m_promptText.data() + m_promptLayout.GetLineStart(i), m_promptLayout.GetLineLength(i));
+				wideframes::EdgedText(hdc, m_promptPos.x, y, m_promptText.data() + m_promptLayout.GetLineStart(i), m_promptLayout.GetLineLength(i), 0xc9e1f9);
 			y += plh + 4;
 		}
 		SelectObject(hdc, old);
@@ -624,6 +625,7 @@ void CBasePuzzle::ShowTip(const std::string &text, POINT pos, int width, int del
 	DeleteDC(dc);
 	int n = m_tipLayout.GetLineCount(), lh = m_tipLayout.LineHeight();
 	m_tipRect = RECT{pos.x, pos.y - lh, pos.x + width, (lh + 4) * n + pos.y};
+	if (g_wideScreens) m_tipRect = RECT{m_tipRect.left - 1, m_tipRect.top - 1, m_tipRect.right + 1, m_tipRect.bottom + 1};   // PORT (UIX4): its dark line
 	InvalidateRect(m_hwndPuzzle, &m_tipRect, 0);
 }
 
@@ -649,6 +651,7 @@ void CBasePuzzle::ShowPrompt(const std::string &text, POINT pos, int width)   //
 	DeleteDC(dc);
 	int n = m_promptLayout.GetLineCount(), lh = m_promptLayout.LineHeight();
 	m_promptRect = RECT{pos.x, pos.y - lh, pos.x + width, (lh + 4) * n + pos.y};
+	if (g_wideScreens) m_promptRect = RECT{m_promptRect.left - 1, m_promptRect.top - 1, m_promptRect.right + 1, m_promptRect.bottom + 1};   // PORT (UIX4): its dark line
 	InvalidateRect(m_hwndPuzzle, &m_promptRect, 0);
 }
 
@@ -1562,16 +1565,17 @@ public:
 	CSuccessDlg(int id, const std::string &text) : CScrDialog(id), m_text(text) { m_leftAlign = LangInt(0x2a) != 0; }   // 0x441130
 	HWND Create(RECT rc) override   // 0x4413d0
 	{
-		m_font = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -16);
+		m_font = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, g_wideScreens ? -kWideEm : -16);
 		HWND hw = CScrDialog::Create(rc);
 		if (!hw) return hw;
 		if (CScreen *s = FW().Scr(m_screenId)) s->AddObject(0x84);
 		HDC dc = CreateSurfaceDC(m14);
 		m_layout.SetFonts(m_font, nullptr);
 		m_layout.SetText(m_text);
-		m_layout.Wrap(dc, 0x154);
+		m_layout.Wrap(dc, g_wideScreens ? (int)(0x154 * kWideZoom) : 0x154);
 		DeleteDC(dc);
 		int n = m_layout.GetLineCount();
+		if (g_wideScreens) { WidePlaces(n); return hw; }
 		m_firstY = 0x91 - (n * 20 >> 1);
 		int bottom = m14.Height();
 		if (CButton *b = Btn(0x82)) {
@@ -1609,11 +1613,37 @@ public:
 		for (int i = 0; i < m_layout.GetLineCount(); i++) {
 			if (m_layout.GetLineLength(i) != 1)
 				TextOutA(dc, cx, y, m_text.data() + m_layout.GetLineStart(i), m_layout.GetLineLength(i));
-			y += m_layout.LineHeight() + 4;
+			y += m_layout.LineHeight() + (g_wideScreens ? 6 : 4);
 		}
 		SelectObject(dc, old);
 		DeleteDC(dc);
 		return r;
+	}
+	// PORT (UIX1, docs/PORT_SIZES.md): the whole picture 1.5 times as large, as the other boxes; letters of 24, buttons 48 high
+	static constexpr double kWideZoom = 1.5;
+	static constexpr int kWideEm = 24;
+	void Wider(CScreen &s) override
+	{
+		if (!s.m_surf88.HasPixels()) return;
+		const int w = (int)(s.m_surf88.Width() * kWideZoom), h = (int)(s.m_surf88.Height() * kWideZoom);
+		ShownPictures v;
+		Surface t;
+		s.m_disc = s.m_surf88;
+		wideframes::Piece(v, s.m_disc, RECT{0, 0, s.m_disc.Width(), s.m_disc.Height()}, 0, 0, RECT{0, 0, w, h}, kWideZoom);
+		if (!wideframes::Compose(t, w, h, nullptr, v)) return;
+		s.m_surf88 = t;
+		s.m_pieces = v;
+	}
+	void WidePlaces(int lines)
+	{
+		m_firstY = wideframes::BaseLine((int)(0x91 * kWideZoom) - (lines - 1) * (m_layout.LineHeight() + 6) / 2, kWideEm);
+		if (auto *t = dynamic_cast<CText *>(FW().Obj(0x84))) {      // "Congratulations!" on the wood above
+			t->SetFont(MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -28));
+			t->SetRect(RECT{30, 24, m14.Width() - 30, wideframes::BaseLine(46, 28) + 5});
+		}
+		const int w = 200, gap = (m14.Width() - 2 * w) / 3;
+		for (unsigned k = 0; k < 2; k++)
+			if (CButton *b = Btn(0x82 + k)) wideframes::LargerButton(*b, RECT{gap + (int)k * (w + gap), 374, gap + (int)k * (w + gap) + w, 374 + wideframes::kButtonH});
 	}
 	std::string m_text;
 	bool m_leftAlign = false;

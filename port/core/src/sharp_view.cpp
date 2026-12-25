@@ -1,5 +1,6 @@
 // sharp_view.cpp -- HDU1, HDG1 (pb/sharp_view.h), version 2.
 #include "pb/sharp_view.h"
+#include "pb/region.h"
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <deque>
 #include <filesystem>
 #include <mutex>
+#include <numeric>
 #include <thread>
 
 namespace pb {
@@ -17,6 +19,7 @@ namespace housing {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 using Clock = std::chrono::steady_clock;
+constexpr int kPhases = 8;                                    // (GroundOf) so many places between two pixels of the output are made for later
 constexpr auto kLookAgain = std::chrono::seconds(3);          // a picture that is not in the folder may be made meanwhile
 
 // the part of B from X0, Y0 on (KX and KY of its pixels for one of the new ones) as W x H pixels R G B A: Lanczos, three lobes. Of its rows only as many
@@ -109,11 +112,15 @@ struct SharpView::Job {
 	bool keep = false;
 	int x = 0, y = 0, W = 0, H = 0;
 	Rect clip{0, 0, 0, 0};
-	double aside = 0;
+	double aside = 0, zoom = 1;
+	bool flip = false;
+	int ground = -1, tall = 0;                                // (>= 0) a whole tile, TALL pixels of the frame, so many 600ths below a pixel of the output
+	bool idle = false;                                        // for later: nobody waits for it
 	Drawn out;
 };
 
 struct SharpView::Shared {
+	bool nowIdle = false;                                    // (what is made now is for later)
 	std::mutex m;
 	std::condition_variable work, idle;
 	std::deque<Job> todo, done;
@@ -134,7 +141,18 @@ SharpView::~SharpView()
 	m_shared->idle.wait(l, [&] { return m_shared->now.empty(); });   // (the one in work is finished: WAKE must not come after this)
 }
 
-SharpView::Key SharpView::KeyOf(const Piece &p) const { return {p.known, p.x, p.y, p.clip.left, p.clip.top, p.clip.right, p.clip.bottom, m_W, m_H}; }
+int SharpView::Between(int y, int H, int *whole)
+{
+	const int n = y * H, q = n >= 0 ? n / kH : -((-n + kH - 1) / kH);
+	if (whole) *whole = q;
+	return n - q * kH;
+}
+
+SharpView::Key SharpView::KeyOf(const Piece &p) const
+{
+	if (p.ground) return {p.known, p.x, Between(p.y, m_H, nullptr), p.clip.left, p.whole.bottom - p.whole.top, p.clip.right, -1, m_W, m_H, (int)(p.zoom * 4096 + .5), p.flip};
+	return {p.known, p.x, p.y, p.clip.left, p.clip.top, p.clip.right, p.clip.bottom, m_W, m_H, (int)(p.zoom * 4096 + .5), p.flip};
+}
 
 int SharpView::FromPack(int entry)
 {
@@ -151,7 +169,7 @@ int SharpView::FromPack(int entry)
 }
 
 // the sharper picture for the part SRC of a surface of the game, or -1
-int SharpView::Lookup(const Surface &s, const pbwin::RECT &src)
+int SharpView::Lookup(const Surface &s, const pbwin::RECT &src, bool cut)
 {
 	const int w = src.right - src.left, h = src.bottom - src.top;
 	if (w < 1 || h < 1 || w > 2048 || h > 2048 || (s.Depth() != 16 && s.Depth() != 24)) return -1;
@@ -165,7 +183,8 @@ int SharpView::Lookup(const Surface &s, const pbwin::RECT &src)
 		std::vector<uint16_t> px((size_t)w * (size_t)h);
 		for (int y = 0; y < h; y++)
 			for (int x = 0; x < w; x++) px[(size_t)y * (size_t)w + (size_t)x] = (uint16_t)PixelOf(s, src.left + x, src.top + y);
-		const int e = m_hd->Find(w, h, px.data(), false, true);
+		int e = m_hd->Find(w, h, px.data(), false, true);
+		if (e < 0 && cut) e = m_hd->Find(w, h, px.data(), true);   // (UIX1: the bare plate, without what is round it)
 		if (e >= 0) k = FromPack(e);
 		else if (!m_hd->Folder().empty()) {
 			Known q;
@@ -200,7 +219,7 @@ int SharpView::Lookup(const Surface &s, const pbwin::RECT &src)
 }
 
 // what the frame is made of, the lowest first
-std::vector<SharpView::Piece> SharpView::Pieces(const std::vector<uint16_t> &shown, const ShownPictures &pictures)
+std::vector<SharpView::Piece> SharpView::Pieces(const std::vector<uint16_t> &shown, const ShownPictures &pictures, const Middle &middle)
 {
 	std::vector<Piece> o;
 	auto best = [&](int w, int h, int x0, int y0, int wide, int step, double least) {   // what no object tells: found by its look
@@ -228,18 +247,107 @@ std::vector<SharpView::Piece> SharpView::Pieces(const std::vector<uint16_t> &sho
 		o.push_back(p);
 	};
 	if (pictures.empty()) best(kW, kH, 0, 0, kW, 9, .12);
+	// what has changed in each row; and beside the box in front (the pictures behind it need not be looked at again because its text is scrolled)
+	struct Row { int l = kW, r = 0; } none;
+	std::vector<Row> rows((size_t)kH, none), beside[2][2]{{rows, rows}, {rows, rows}};   // (beside the box, beside its text; to the left, to the right)
+	int top = 0;
+	for (const ShownPicture &q : pictures) top = std::max(top, q.layer);
+	if (m_shown.size() == shown.size()) {
+		auto look = [&](int y, int from, int to, Row &o) {
+			const uint16_t *a = &shown[(size_t)y * kW], *b = &m_shown[(size_t)y * kW];
+			if (from >= to || std::equal(a + from, a + to, b + from)) return;
+			o = Row{from, to};
+			while (a[o.l] == b[o.l]) o.l++;
+			while (a[o.r - 1] == b[o.r - 1]) o.r--;
+		};
+		for (int y = 0; y < kH; y++) {
+			look(y, 0, kW, rows[(size_t)y]);
+			for (int k = 0; k < 2; k++) {
+				const Rect &b = k ? middle.text : middle.box;
+				const bool in = middle.Any() && y >= b.top && y < b.bottom;
+				look(y, 0, in ? std::max(0, b.left) : kW, beside[k][0][(size_t)y]);
+				if (in) look(y, std::max(0, std::min(kW, b.right)), kW, beside[k][1][(size_t)y]);
+			}
+		}
+	}
+	else m_told.clear();
+	const std::vector<Told> old = std::move(m_told);
+	m_told.clear();
+	auto again = [&](const ShownPicture &q, size_t at) -> const Told * {
+		for (const size_t i : {at, at + old.size() - pictures.size()}) {
+			if (i >= old.size()) continue;
+			const Told &t = old[i];
+			const ShownPicture &o = t.q;
+			auto same = [](const pbwin::RECT &a, const pbwin::RECT &b) { return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom; };
+			if (t.s.get() != &q.s->Data() || t.as.get() != (q.as ? &q.as->Data() : nullptr) || o.s != q.s || o.as != q.as || !same(o.src, q.src) || !same(o.clip, q.clip) || o.x != q.x || o.y != q.y || o.ax != q.ax || o.ay != q.ay
+				|| o.button != q.button || o.mask != q.mask || o.zoom != q.zoom || o.flip != q.flip || o.ground != q.ground || o.layer != q.layer) continue;
+			bool touched = false;
+			for (int y = std::max(0, (int)q.clip.top); y < std::min(kH, (int)q.clip.bottom) && !touched; y++) {
+				auto in = [&](const Row &w) { return w.l < q.clip.right && w.r > q.clip.left; };
+				const auto &b = beside[q.layer >= top];
+				touched = q.ground ? in(rows[(size_t)y]) : in(b[0][(size_t)y]) || in(b[1][(size_t)y]);
+			}
+			if (!touched) return &t;
+		}
+		return nullptr;
+	};
+	const auto began = Clock::now();
 	bool first = true;
-	for (const ShownPicture &q : pictures) {
+	for (size_t at = 0; at < pictures.size(); at++) {
+		const ShownPicture &q = pictures[at];
+		m_told.emplace_back();
 		if (!q.s || !q.s->HasPixels()) continue;
+		Told &told = m_told.back();
+		told.q = q;
+		told.s = q.s->Hold();
+		if (q.as) told.as = q.as->Hold();
+		told.asked = began;
+		if (const Told *t = again(q, at); t && (t->has ? !m_known[(size_t)t->p.known].bad : m_hd->Folder().empty() || began - t->asked < kLookAgain)) {   // (one that is not there may come: Lookup asks again)
+			told.has = t->has;
+			told.asked = t->asked;
+			told.p = t->p;
+			if (told.has) o.push_back(told.p);
+			if (first && !o.empty()) best(650, 540, 76, 42, 648, 9, .2);
+			first = false;
+			continue;
+		}
 		Piece p;
 		p.clip = Rect{std::max(0, (int)q.clip.left), std::max(0, (int)q.clip.top), std::min(kW, (int)q.clip.right), std::min(kH, (int)q.clip.bottom)};
 		if (p.clip.right > p.clip.left && p.clip.bottom > p.clip.top) {
-			p.known = Lookup(*q.s, q.src);
+			p.known = Lookup(*q.s, q.src, q.zoom != 1);
+			p.zoom = q.zoom;
+			p.whole = p.clip;
+			p.flip = q.flip;
+			if (p.known >= 0 && q.as && (q.zoom != 1 || q.flip)) {
+				const Rect whole{q.ax, q.ay, q.ax + q.as->Width(), q.ay + q.as->Height()};
+				p.ground = q.ground && !q.flip && !PlantSeams && q.y == q.ay && RectIntersect(whole, p.clip).bottom == p.clip.bottom;
+				p.lookAt = p.ground ? whole : p.clip;                  // (a text's ground is looked at once: it goes on and on)
+				if (p.ground && m_tileLook && m_tileOf.get() == &q.as->Data() && m_tileKnown == p.known && m_tileLook->size() == (size_t)q.as->Width() * (size_t)q.as->Height()) p.look = m_tileLook;
+				else {
+					auto look = std::make_shared<std::vector<uint16_t>>();
+					for (int y = p.lookAt.top; y < p.lookAt.bottom; y++)
+						for (int x = p.lookAt.left; x < p.lookAt.right; x++) {
+							const bool in = x >= q.ax && y >= q.ay && x < q.ax + q.as->Width() && y < q.ay + q.as->Height();
+							look->push_back(in ? (uint16_t)PixelOf(*q.as, x - q.ax, y - q.ay) : (uint16_t)0x1f);
+						}
+					p.look = std::move(look);
+					if (p.ground) {
+						m_tileLook = p.look;
+						m_tileOf = q.as->Hold();
+						m_tileKnown = p.known;
+					}
+				}
+				if (!PlantSeams) p.whole = whole;
+			}
 			p.x = q.x;
 			p.y = q.y;
 			p.button = q.button;
 			p.mask = q.mask;
-			if (p.known >= 0) o.push_back(p);
+			if (p.known >= 0) {
+				o.push_back(p);
+				told.has = true;
+				told.p = p;
+			}
 		}
 		if (first && !o.empty()) best(650, 540, 76, 42, 648, 9, .2);   // (Focus Point's ground: the game draws 648 of its 650 columns)
 		first = false;
@@ -276,6 +384,12 @@ SharpView::Job SharpView::JobOf(const Piece &p) const
 	j.W = m_W;
 	j.H = m_H;
 	j.aside = PlantAside ? 3 : 0;
+	j.zoom = p.zoom;
+	j.flip = p.flip;
+	if (p.ground) {
+		j.ground = Between(p.y, m_H, nullptr);
+		j.tall = p.whole.bottom - p.whole.top;
+	}
 	return j;
 }
 
@@ -293,8 +407,17 @@ void SharpView::Run(Job &j, std::shared_ptr<HdUi::Big> &big, Drawn &d)
 	d.y = (int)std::floor(j.clip.top * ky);
 	d.w = std::min(j.W, (int)std::ceil(j.clip.right * kx)) - d.x;
 	d.h = std::min(j.H, (int)std::ceil(j.clip.bottom * ky)) - d.y;
+	if (j.ground >= 0) {
+		d.y = 0;                                                // (from the pixel its upper edge lies in)
+		d.h = (j.ground + j.tall * j.H + kH - 1) / kH;
+	}
 	if (d.w < 1 || d.h < 1) return;
-	Part(*big, (d.x / kx - j.x + j.aside) * j.scale, (d.y / ky - j.y) * j.scale, j.scale / kx, j.scale / ky, d.w, d.h, d.px);
+	const double z = j.scale / j.zoom;
+	const double y0 = j.ground >= 0 ? -(double)j.ground / j.H * z : j.flip ? j.h * (double)j.scale - ((d.y + d.h) / ky - j.y) * z : (d.y / ky - j.y) * z;
+	Part(*big, (d.x / kx - j.x + j.aside) * z, y0, z / kx, z / ky, d.w, d.h, d.px);
+	d.solid = big->mask.empty();
+	if (j.flip)                                                // (made from its lower end up)
+		for (int a = 0, b = d.h - 1; a < b; a++, b--) std::swap_ranges(d.px.begin() + (ptrdiff_t)a * d.w * 4, d.px.begin() + ((ptrdiff_t)a + 1) * d.w * 4, d.px.begin() + (ptrdiff_t)b * d.w * 4);
 }
 
 void SharpView::Thread(std::shared_ptr<Shared> s, std::function<void()> wake)
@@ -308,7 +431,9 @@ void SharpView::Thread(std::shared_ptr<Shared> s, std::function<void()> wake)
 			j = std::move(s->todo.front());
 			s->todo.pop_front();
 			s->now = j.key;
+			s->nowIdle = j.idle;
 		}
+		bool wakes = true;
 		std::shared_ptr<HdUi::Big> big;
 		try { Run(j, big, j.out); } catch (const std::exception &) { j.out = Drawn(); }   // (no memory: today's)
 		j.big = j.keep ? big : nullptr;
@@ -316,10 +441,12 @@ void SharpView::Thread(std::shared_ptr<Shared> s, std::function<void()> wake)
 		j.hd.reset();
 		{
 			std::lock_guard<std::mutex> l(s->m);
+			const bool idle = j.idle = s->nowIdle;
 			s->done.push_back(std::move(j));
-			s->arrived = true;
+			if (!idle) s->arrived = true;
+			wakes = !idle;
 		}
-		if (wake) wake();
+		if (wake && wakes) wake();
 		std::lock_guard<std::mutex> l(s->m);
 		s->now.clear();
 		s->idle.notify_all();
@@ -353,11 +480,15 @@ void SharpView::Drop()
 	m_pieces.clear();
 	m_known.clear();                                            // (and what is in work now is thrown away when it comes: see Make)
 	m_seen.clear();
+	m_told.clear();
+	m_tileLook.reset();
 	m_count++;
 	m_shown = std::vector<uint16_t>();
 	m_same = std::vector<uint8_t>();
 	m_layer = Picture();
 	m_any = false;
+	m_middle = Middle();
+	m_ground.clear();
 }
 
 size_t SharpView::Kept() const
@@ -389,10 +520,26 @@ void SharpView::Make(const std::vector<Piece> &now)
 			k.scale = j.scale;
 			k.bad = !big;
 			j.out.used = m_count;
+			j.out.id = ++m_ids;
 			m_drawn[key] = std::move(j.out);
 			continue;
 		}
 		todo.push_back(JobOf(p));
+	}
+	// a text's ground is there: its other places between two pixels too, for the steps to come (at 1080 rows there are five)
+	for (const Piece &p : now) {
+		const Known &k = m_known[(size_t)p.known];
+		const int a = std::max(1, std::gcd(m_H, kH)), n = kH / a;
+		if (!p.ground || !k.big || n > kPhases || !DrawnOf(p)) continue;
+		for (int i = 0; i < n; i++) {
+			Job j = JobOf(p);
+			j.key[2] = j.ground = i * a;
+			j.idle = true;
+			const auto it = m_drawn.find(j.key);
+			if (it != m_drawn.end()) it->second.used = m_count;
+			else todo.push_back(std::move(j));
+		}
+		break;
 	}
 	if (todo.empty() && !m_shared) return;
 	if (!m_shared) {
@@ -400,7 +547,11 @@ void SharpView::Make(const std::vector<Piece> &now)
 		std::thread(Thread, m_shared, m_wake).detach();         // (~SharpView waits for what it is doing)
 	}
 	std::lock_guard<std::mutex> l(m_shared->m);
-	for (auto i = todo.begin(); i != todo.end();) i = i->key == m_shared->now ? todo.erase(i) : i + 1;
+	for (auto i = todo.begin(); i != todo.end();) {
+		if (i->key != m_shared->now) { ++i; continue; }
+		if (!i->idle) m_shared->nowIdle = false;                // (what it makes for later is wanted now: it says when it is there)
+		i = todo.erase(i);
+	}
 	m_shared->todo = std::move(todo);
 	if (!m_shared->todo.empty()) m_shared->work.notify_all();
 }
@@ -426,16 +577,88 @@ void SharpView::Throw(const std::vector<Piece> &now)
 	(void)now;
 }
 
+// where MIDDLE is nothing but the ground of a text, wholly sharp: its pictures, row by row
+void SharpView::GroundOf(const Middle &middle)
+{
+	m_ground.clear();
+	if (!middle.Any() || PlantAll) return;
+	const double kx = (double)m_W / kW, ky = (double)m_H / kH;
+	size_t first = m_pieces.size(), last = 0;
+	for (size_t i = 0; i < m_pieces.size(); i++) if (m_pieces[i].ground) { first = std::min(first, i); last = i; }
+	for (const auto &q : middle.rows) {
+		const Rect all{middle.left, q.first, middle.right, q.second}, o = Middle::Out(all, kx, ky, 0, 0, m_W, m_H);
+		int y = o.top;
+		for (size_t i = first; i < m_pieces.size(); i++) {
+			const Piece &p = m_pieces[i];
+			const Rect c = RectIntersect(p.clip, all);
+			if (RectEmpty(c)) continue;
+			const Drawn *d = m_piecesDrawn[i];
+			if (i > last || !p.ground || p.button || p.mask || !d || !d->solid || p.clip.left > all.left || p.clip.right < all.right) { m_ground.clear(); return; }
+			int top;
+			Between(p.y, m_H, &top);
+			const Rect t = Middle::Out(c, kx, ky, 0, 0, m_W, m_H);
+			if (t.top != y || t.top < top || t.bottom > top + d->h || o.left < d->x || o.right > d->x + d->w) { m_ground.clear(); return; }
+			m_ground.push_back(Tile{d->px.data(), d->id, d->x, top, d->w, d->h, Rect{o.left, t.top, o.right, t.bottom}});
+			y = t.bottom;
+		}
+		if (y != o.bottom) { m_ground.clear(); return; }
+	}
+}
+
+const std::vector<uint16_t> &SharpView::OldOf(const Known &k) const { return k.entry >= 0 ? m_hd->At(k.entry).old : k.own; }
+
+// no known picture is to be seen in MIDDLE, nor was one till now: nowhere are five by five pixels those of one (less than that Zone eats away)
+bool SharpView::Nothing(const Middle &middle, const std::vector<uint16_t> &shown) const
+{
+	if (!middle.Any() || PlantAll || m_same.size() != shown.size()) return false;
+	const int w = middle.right - middle.left;
+	std::vector<uint8_t> hit((size_t)w), rows((size_t)w);
+	for (const auto &q : middle.rows) {
+		for (int y = q.first - 1; y <= q.second; y++) {
+			const uint8_t *s = &m_same[(size_t)y * kW + (size_t)middle.left - 1];
+			if (std::find(s, s + w + 2, 1) != s + w + 2) return false;
+		}
+		std::fill(rows.begin(), rows.end(), (uint8_t)0);
+		for (int y = q.first; y < q.second; y++) {
+			std::fill(hit.begin(), hit.end(), (uint8_t)0);
+			for (const Piece &p : m_pieces) {
+				if (y < p.clip.top || y >= p.clip.bottom) continue;
+				const int a = std::max(p.clip.left, middle.left), b = std::min(p.clip.right, middle.right);
+				if (a >= b) continue;
+				const uint16_t *v = p.look ? &(*p.look)[(size_t)(y - p.lookAt.top) * (size_t)(p.lookAt.right - p.lookAt.left)] - p.lookAt.left : &OldOf(m_known[(size_t)p.known])[(size_t)(y - p.y) * (size_t)m_known[(size_t)p.known].w] - p.x;
+				const uint16_t *f = &shown[(size_t)y * kW];
+				for (int x = a; x < b; x++) hit[(size_t)(x - middle.left)] |= v[x] == f[x];
+			}
+			int run = 0;
+			for (int x = 0; x < w; x++) {                           // (ROWS: so many rows in a row have five pixels that end here)
+				run = hit[(size_t)x] ? run + 1 : 0;
+				rows[(size_t)x] = run >= 5 ? (uint8_t)std::min(5, rows[(size_t)x] + 1) : 0;
+				if (rows[(size_t)x] == 5) return false;
+			}
+		}
+	}
+	return true;
+}
+
 bool SharpView::Update(const std::vector<uint16_t> &shown, const ShownPictures &pictures, int W, int H, Rect &changed)
 {
+	std::vector<Rect> parts;
+	if (!Update(shown, pictures, W, H, parts, Middle())) return false;
+	changed = parts[0];
+	for (const Rect &r : parts) changed = Rect{std::min(changed.left, r.left), std::min(changed.top, r.top), std::max(changed.right, r.right), std::max(changed.bottom, r.bottom)};
+	return true;
+}
+
+bool SharpView::Update(const std::vector<uint16_t> &shown, const ShownPictures &pictures, int W, int H, std::vector<Rect> &changed, const Middle &middle)
+{
+	changed.clear();
 	if (!m_hd || shown.size() != (size_t)kW * kH || W < 1 || H < 1 || W > 8192 || H > 8192) return false;
-	Rect d{kW, kH, 0, 0};
-	auto grow = [&](int x0, int y0, int x1, int y1) { d.left = std::min(d.left, x0); d.top = std::min(d.top, y0); d.right = std::max(d.right, x1); d.bottom = std::max(d.bottom, y1); };
+	std::vector<Rect> came;                                     // (places of the frame that look different whatever SHOWN says)
 	const bool all = m_shown.size() != shown.size() || W != m_W || H != m_H;
 	if (W != m_W || H != m_H) m_drawn.clear();
 	m_W = W;
 	m_H = H;
-	if (m_shared && m_shared->arrived) {                         // what the thread has made since
+	if (m_shared) {                                              // what the thread has made since
 		std::deque<Job> done;
 		{
 			std::lock_guard<std::mutex> l(m_shared->m);
@@ -450,34 +673,63 @@ bool SharpView::Update(const std::vector<uint16_t> &shown, const ShownPictures &
 			k.scale = j.scale;
 			k.big = j.big;
 			j.out.used = m_count;
+			j.out.id = ++m_ids;
+			if (m_drawn.count(j.key) && j.idle) continue;
+			if (!j.idle) came.push_back(Rect{std::max(0, j.clip.left), std::max(0, j.clip.top), j.clip.right, j.clip.bottom});
 			m_drawn[j.key] = std::move(j.out);
-			grow(std::max(0, j.clip.left), std::max(0, j.clip.top), j.clip.right, j.clip.bottom);
 		}
 	}
-	if (all) grow(0, 0, kW, kH);
-	else
-		for (int y = 0; y < kH; y++) {
-			const uint16_t *a = &shown[(size_t)y * kW], *b = &m_shown[(size_t)y * kW];
-			if (std::equal(a, a + kW, b)) continue;
-			int l = 0, r = kW;
-			while (a[l] == b[l]) l++;
-			while (a[r - 1] == b[r - 1]) r--;
-			grow(l, y, r, y + 1);
-		}
-	if (d.right <= d.left) return false;
+	if (!all && came.empty() && middle == m_middle && shown == m_shown) return false;
 	m_count++;
-	const std::vector<Piece> now = Pieces(shown, pictures);
+	const std::vector<Piece> now = Pieces(shown, pictures, middle);
 	Make(now);
 	for (int k = 0; k < 2; k++)                                  // a piece that came or went: its whole place
 		for (const Piece &p : k ? now : m_pieces) {
 			const std::vector<Piece> &o = k ? m_pieces : now;
-			if (std::find(o.begin(), o.end(), p) == o.end()) grow(p.clip.left, p.clip.top, p.clip.right, p.clip.bottom);
+			if (std::find(o.begin(), o.end(), p) == o.end()) came.push_back(p.clip);
 		}
 	m_pieces = now;
+	m_piecesDrawn.clear();
+	for (const Piece &p : m_pieces) m_piecesDrawn.push_back(DrawnOf(p));
+	GroundOf(middle);
+	if (m_layer.w != W || m_layer.h != H) {
+		m_layer.Create(W, H, 0);
+		m_same.assign(shown.size(), 0);
+	}
+	const Middle none = !m_ground.empty() || (!all && Nothing(middle, shown)) ? middle : Middle();
+	if (!(none == m_middle)) for (const auto &q : m_middle.rows) came.push_back(Rect{m_middle.left, q.first, m_middle.right, q.second});   // (left as it was till now)
+	m_middle = none;
+	if (!m_ground.empty())                                      // (it is wholly sharp there: what lies beside it goes over into it)
+		for (const auto &q : m_middle.rows)
+			for (int y = q.first; y < q.second; y++) std::fill_n(&m_same[(size_t)y * kW + (size_t)m_middle.left], m_middle.right - m_middle.left, (uint8_t)1);
+	if (m_middle.Any()) for (Rect &c : came) c = Rect{c.left - 4, c.top - 4, c.right + 4, c.bottom + 4};   // (Zone looks so far beside its place, and what came may end where the Middle begins)
+	const std::vector<uint16_t> had = std::move(m_shown);
 	m_shown = shown;
 	Throw(now);
-	if (m_layer.w != W || m_layer.h != H) m_layer.Create(W, H, 0);
-	m_same.resize(shown.size());
+	for (const Rect &z : m_middle.Beside(kW, kH)) {
+		Rect d{kW, kH, 0, 0};
+		auto grow = [&](int x0, int y0, int x1, int y1) { if (x0 < x1 && y0 < y1) { d.left = std::min(d.left, x0); d.top = std::min(d.top, y0); d.right = std::max(d.right, x1); d.bottom = std::max(d.bottom, y1); } };
+		for (const Rect &c : came) grow(std::max(c.left, z.left), std::max(c.top, z.top), std::min(c.right, z.right), std::min(c.bottom, z.bottom));
+		if (all) d = z;
+		else
+			for (int y = z.top; y < z.bottom; y++) {
+				const uint16_t *a = &shown[(size_t)y * kW], *b = &had[(size_t)y * kW];
+				if (std::equal(a + z.left, a + z.right, b + z.left)) continue;
+				int l = z.left, r = z.right;
+				while (a[l] == b[l]) l++;
+				while (a[r - 1] == b[r - 1]) r--;
+				grow(l, y, r, y + 1);
+			}
+		if (d.right > d.left) changed.push_back(Zone(d, shown));
+	}
+	m_any = !m_ground.empty() || std::find(m_same.begin(), m_same.end(), 1) != m_same.end();
+	return !changed.empty();
+}
+
+// D of the frame, and the little round it that depends on it, made anew; the part of the layer
+Rect SharpView::Zone(const Rect &d, const std::vector<uint16_t> &shown)
+{
+	const int W = m_W, H = m_H;
 	// where exactly the known picture is shown (OWNER: which piece, from 1 on); of that only what is at least 5 pixels across, and a pixel less at its edges
 	const Rect far{std::max(0, d.left - 6), std::max(0, d.top - 6), std::min(kW, d.right + 6), std::min(kH, d.bottom + 6)};
 	const int fw = far.right - far.left, fh = far.bottom - far.top;
@@ -486,11 +738,11 @@ bool SharpView::Update(const std::vector<uint16_t> &shown, const ShownPictures &
 	for (size_t i = 0; i < m_pieces.size(); i++) {
 		const Piece &p = m_pieces[i];
 		const Known &k = m_known[(size_t)p.known];
-		const std::vector<uint16_t> &old = k.entry >= 0 ? m_hd->At(k.entry).old : k.own;
-		const Drawn *q = DrawnOf(p);
+		const std::vector<uint16_t> &old = OldOf(k);
+		const Drawn *q = m_piecesDrawn[i];
 		for (int y = std::max(far.top, p.clip.top); y < std::min(far.bottom, p.clip.bottom); y++)
 			for (int x = std::max(far.left, p.clip.left); x < std::min(far.right, p.clip.right); x++) {
-				const uint16_t v = old[(size_t)(y - p.y) * (size_t)k.w + (size_t)(x - p.x)];
+				const uint16_t v = p.look ? (*p.look)[(size_t)(y - p.lookAt.top) * (size_t)(p.lookAt.right - p.lookAt.left) + (size_t)(x - p.lookAt.left)] : old[(size_t)(y - p.y) * (size_t)k.w + (size_t)(x - p.x)];
 				if (v == 0x1f) continue;
 				uint16_t &o = owner[(size_t)(y - far.top) * (size_t)fw + (size_t)(x - far.left)];
 				if (PlantAll || shown[(size_t)y * kW + (size_t)x] == v) o = q ? (uint16_t)(i + 1) : 0;
@@ -498,10 +750,18 @@ bool SharpView::Update(const std::vector<uint16_t> &shown, const ShownPictures &
 			}
 	}
 	for (size_t i = 0; i < m.size(); i++) m[i] = owner[i] != 0;
-	auto pass = [&](bool least) {                                // the smallest (else the largest) of nine
-		auto at = [&](const std::vector<uint8_t> &v, int x, int y) { return v[(size_t)std::min(fh - 1, std::max(0, y)) * (size_t)fw + (size_t)std::min(fw - 1, std::max(0, x))]; };
-		for (int y = 0; y < fh; y++) for (int x = 0; x < fw; x++) { const uint8_t a = at(m, x - 1, y), b = at(m, x, y), c = at(m, x + 1, y); t[(size_t)y * (size_t)fw + (size_t)x] = least ? std::min({a, b, c}) : std::max({a, b, c}); }
-		for (int y = 0; y < fh; y++) for (int x = 0; x < fw; x++) { const uint8_t a = at(t, x, y - 1), b = at(t, x, y), c = at(t, x, y + 1); m[(size_t)y * (size_t)fw + (size_t)x] = least ? std::min({a, b, c}) : std::max({a, b, c}); }
+	auto pass = [&](bool least) {                                // the smallest (else the largest) of nine; beyond the edge the edge itself. All are 0 or 1
+		auto three = [least](const uint8_t *a, const uint8_t *b, const uint8_t *c, uint8_t *o, int n) {
+			if (least) for (int i = 0; i < n; i++) o[i] = a[i] & b[i] & c[i];
+			else for (int i = 0; i < n; i++) o[i] = a[i] | b[i] | c[i];
+		};
+		for (int y = 0; y < fh; y++) {
+			const uint8_t *v = &m[(size_t)y * (size_t)fw];
+			uint8_t *o = &t[(size_t)y * (size_t)fw];
+			if (fw > 2) three(v, v + 1, v + 2, o + 1, fw - 2);
+			for (int x : {0, fw - 1}) { const uint8_t a = v[std::max(0, x - 1)], b = v[x], c = v[std::min(fw - 1, x + 1)]; o[x] = least ? a & b & c : a | b | c; }
+		}
+		for (int y = 0; y < fh; y++) three(&t[(size_t)std::max(0, y - 1) * (size_t)fw], &t[(size_t)y * (size_t)fw], &t[(size_t)std::min(fh - 1, y + 1) * (size_t)fw], &m[(size_t)y * (size_t)fw], fw);
 	};
 	pass(true);
 	pass(true);
@@ -509,48 +769,76 @@ bool SharpView::Update(const std::vector<uint16_t> &shown, const ShownPictures &
 	const Rect near{std::max(0, d.left - 3), std::max(0, d.top - 3), std::min(kW, d.right + 3), std::min(kH, d.bottom + 3)};
 	for (int y = near.top; y < near.bottom; y++)
 		for (int x = near.left; x < near.right; x++) m_same[(size_t)y * kW + (size_t)x] = m[(size_t)(y - far.top) * (size_t)fw + (size_t)(x - far.left)];
-	m_any = std::find(m_same.begin(), m_same.end(), 1) != m_same.end();
 	// the layer; under the pieces the frame itself (at a soft edge without a sharper picture below)
 	const double kx = (double)W / kW, ky = (double)H / kH;
 	const Rect r{std::max(0, (int)std::floor((near.left - 1) * kx)), std::max(0, (int)std::floor((near.top - 1) * ky)), std::min(W, (int)std::ceil((near.right + 1) * kx)), std::min(H, (int)std::ceil((near.bottom + 1) * ky))};
-	std::vector<int> ix((size_t)W);
+	std::vector<int> ix((size_t)W), sx((size_t)W);
 	std::vector<float> fx((size_t)W);
 	for (int x = r.left; x < r.right; x++) {
 		const double u = std::min(kW - 1.0, std::max(0.0, (x + .5) / kx - .5));
 		ix[(size_t)x] = std::min(kW - 2, (int)u);
 		fx[(size_t)x] = (float)(u - ix[(size_t)x]);
+		sx[(size_t)x] = std::min(kW - 1, (int)((x + .5) / kx));
+	}
+	const int rw = r.right - r.left;
+	std::vector<uint16_t> over((size_t)rw * (size_t)(r.bottom - r.top), 0);   // the last piece (from 1 on) that covers all: nothing under it need be drawn
+	for (size_t i = 0; i < m_pieces.size(); i++) {
+		const Piece &p = m_pieces[i];
+		const Drawn *q = m_piecesDrawn[i];
+		if (!q || p.button || p.mask || !q->solid) continue;
+		int qy = q->y;
+		if (p.ground) Between(p.y, H, &qy);
+		const int from = std::max(r.left, q->x), to = std::min(r.right, q->x + q->w);
+		if (from >= to) continue;
+		for (int y = std::max(r.top, qy); y < std::min(r.bottom, qy + q->h); y++) {
+			const double fy = (y + .5) / ky;
+			if (std::min(fy - p.clip.top, p.clip.bottom - fy) < 0) continue;
+			const uint8_t *s = &q->px[((size_t)(y - qy) * (size_t)q->w + (size_t)(from - q->x)) * 4] + 3;
+			uint16_t *v = &over[(size_t)(y - r.top) * (size_t)rw + (size_t)(from - r.left)];
+			for (int x = from; x < to; x++, s += 4, v++) if (*s == 255) *v = (uint16_t)(i + 1);
+		}
 	}
 	for (int y = r.top; y < r.bottom; y++) {
-		const uint16_t *a = &shown[(size_t)std::min(kH - 1, (int)((y + .5) / ky)) * kW];
+		const uint16_t *a = &shown[(size_t)std::min(kH - 1, (int)((y + .5) / ky)) * kW], *hid = &over[(size_t)(y - r.top) * (size_t)rw];
 		uint8_t *o = m_layer.At(r.left, y);
 		for (int x = r.left; x < r.right; x++, o += 4) {
-			const uint16_t v = a[std::min(kW - 1, (int)((x + .5) / kx))];
+			if (*hid++) continue;
+			const uint16_t v = a[sx[(size_t)x]];
 			for (int z = 0; z < 3; z++) { const int c = v >> (10 - 5 * z) & 31; o[z] = (uint8_t)(c << 3 | c >> 2); }
-			o[3] = 0;
 		}
 	}
 	for (size_t i = 0; i < m_pieces.size(); i++) {
 		const Piece &p = m_pieces[i];
-		const Drawn *q = DrawnOf(p);
+		const Drawn *q = m_piecesDrawn[i];
 		if (!q) continue;
-		const Known &k = m_known[(size_t)p.known];
-		const bool plain = !p.button && !p.mask && (k.big ? k.big->mask.empty() : k.entry >= 0 && !m_hd->At(k.entry).maskSize && k.w == kW);
-		auto mine = [&](int x, int y) { return x >= far.left && y >= far.top && x < far.right && y < far.bottom && owner[(size_t)(y - far.top) * (size_t)fw + (size_t)(x - far.left)] == i + 1 ? 1.f : 0.f; };
-		for (int y = std::max(r.top, q->y); y < std::min(r.bottom, q->y + q->h); y++) {
+		int qy = q->y;
+		if (p.ground) Between(p.y, H, &qy);
+		const bool plain = !p.button && !p.mask && q->solid;
+		auto mine = [&](int x, int y) {
+			if (x < far.left || y < far.top || x >= far.right || y >= far.bottom) return 0.f;
+			const size_t n = owner[(size_t)(y - far.top) * (size_t)fw + (size_t)(x - far.left)];
+			if (n == i + 1) return 1.f;
+			if (!n || !p.look || !m_pieces[n - 1].look || PlantSeams) return 0.f;
+			const Rect &u = m_pieces[n - 1].whole, &w = p.whole;      // (its neighbour in the same picture)
+			return u.left == w.left && u.top == w.top && u.right == w.right && u.bottom == w.bottom ? 1.f : 0.f;
+		};
+		for (int y = std::max(r.top, qy); y < std::min(r.bottom, qy + q->h); y++) {
 			const int from = std::max(r.left, q->x), to = std::min(r.right, q->x + q->w);
-			const uint8_t *s = &q->px[((size_t)(y - q->y) * (size_t)q->w + (size_t)(from - q->x)) * 4];
+			const uint8_t *s = &q->px[((size_t)(y - qy) * (size_t)q->w + (size_t)(from - q->x)) * 4];
 			uint8_t *o = m_layer.At(from, y);
 			const double fy = (y + .5) / ky, ey = std::min(fy - p.clip.top, p.clip.bottom - fy);
-			if (ey < 0) continue;
+			if (ey < 0 || from >= to) continue;
+			const uint16_t *hid = &over[(size_t)(y - r.top) * (size_t)rw + (size_t)(from - r.left)];
 			const double vy = std::min(kH - 1.0, std::max(0.0, fy - .5));
 			const int iy = std::min(kH - 2, (int)vy);
 			const float g = (float)(vy - iy);
 			for (int x = from; x < to; x++, s += 4, o += 4) {
+				if (*hid++ > i + 1) continue;
 				if (plain && s[3] == 255) { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; continue; }
 				const double u = (x + .5) / kx, e = std::min(ey, std::min(u - p.clip.left, p.clip.right - u));
 				if (e < 0) continue;
 				float a = s[3] / 255.f;
-				if (p.button) a *= (float)std::min(1.0, e / 1.5);       // (soft edges: both show the same there)
+				if (p.button) a *= (float)std::min(1.0, std::min(std::min(fy - p.whole.top, p.whole.bottom - fy), std::min(u - p.whole.left, p.whole.right - u)) / 1.5);       // (soft edges: both show the same there)
 				if (p.mask) {
 					const int j = ix[(size_t)x];
 					const float f = fx[(size_t)x];
@@ -569,11 +857,11 @@ bool SharpView::Update(const std::vector<uint16_t> &shown, const ShownPictures &
 		for (int x = r.left; x < r.right; x++, o += 4) {
 			const int i = ix[(size_t)x];
 			const float f = fx[(size_t)x];
+			if (const int n = a[i] + a[i + 1] + b[i] + b[i + 1]; !(n & 3)) { *o = n ? 255 : 0; continue; }
 			*o = (uint8_t)(((a[i] * (1 - f) + a[i + 1] * f) * (1 - g) + (b[i] * (1 - f) + b[i + 1] * f) * g) * 255 + .5f);
 		}
 	}
-	changed = r;
-	return true;
+	return r;
 }
 
 } // namespace housing

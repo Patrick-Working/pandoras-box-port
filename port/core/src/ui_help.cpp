@@ -5,6 +5,7 @@
 #include "pb/ui.h"
 #include "pb/evlog.h"
 #include "pb/os_files.h"
+#include "pb/wide_frames.h"
 
 #include <cmath>
 #include <cstring>
@@ -71,7 +72,7 @@ bool CScrMediaView::Init(int screenId, const Surface &bmp)   // 0x507b00
 	// (SetWindowPos of the media window to the object's width x 2000, GetDeviceCaps(LOGPIXELSX): the engine's window)
 	m_zoom = 1.0;
 	RECT r = m_rc;
-	r.right -= 0x17;
+	r.right -= m_barW;
 	m_text.Create(RcW(r), RcH(r), 16);
 	Rect fr{r.left, r.top, r.right, r.bottom};
 	m_text.FillRect(&fr, 0x2d85dd);
@@ -90,11 +91,31 @@ bool CScrMediaView::Exit()   // 0x507da0
 	return true;
 }
 
+void CScrMediaView::Larger(double textZoom, double tileZoom, int barW, int barH)   // PORT (UIX1)
+{
+	m_textZoom = textZoom;
+	if (m_tile.HasPixels()) {
+		m_disc = m_tile;
+		const int w = (int)std::ceil(m_disc.Width() * tileZoom), h = (int)std::ceil(m_disc.Height() * tileZoom);
+		Surface t;
+		m_pieces.clear();
+		wideframes::Piece(m_pieces, m_disc, RECT{0, 0, m_disc.Width(), m_disc.Height()}, 0, 0, RECT{0, 0, w, h}, tileZoom);
+		if (wideframes::Compose(t, w, h, nullptr, m_pieces)) m_tile = t;
+		else m_pieces.clear();
+	}
+	for (int i = 0; i < 4; i++) m_arrowDisc[i] = i < 2 ? m_up[i] : m_down[i - 2];
+	Surface a[4];
+	if (!wideframes::LargerArrows(m_arrowDisc, barW, barH, a, m_arrowPieces)) return;
+	for (int i = 0; i < 4; i++) (i < 2 ? m_up[i] : m_down[i - 2]) = a[i];
+	m_barW = barW;
+	m_barH = barH;
+}
+
 void CScrMediaView::SetRect(const RECT &r)   // 0x507e00
 {
 	CScreenObject::SetRect(r);
 	m_rcText = r;
-	m_rcText.right -= 0x17;
+	m_rcText.right -= m_barW;
 	m_rcWindow = m_rcText;
 	m_rcText.right -= m_rcText.left;
 	m_rcText.bottom -= m_rcText.top;
@@ -122,6 +143,7 @@ void CScrMediaView::OpenFile(const std::string &name)   // 0x507ee0
 		}
 	}
 	m_title = std::move(t);
+	m_title->SetZoom(m_textZoom);
 	m_hasTitle = true;
 	m_rcTopic = RECT{0, 0, 0x32, 0x32};
 }
@@ -137,6 +159,7 @@ void CScrMediaView::ShowText(std::vector<help::FontDesc> fonts, help::Topic topi
 {
 	CloseFile();
 	m_title.reset(new help::Title);
+	m_title->SetZoom(m_textZoom);
 	m_title->SetFonts(std::move(fonts));
 	m_hasTitle = true;
 	m_topic = std::move(topic);
@@ -164,7 +187,7 @@ void CScrMediaView::Render(bool found)
 	if (found) {
 		int view = (int)(RcW(m_rcText) * m_zoom) - kViewLeft;
 		m_layout = help::LayoutTopic(*m_title, m_topic, view);
-		height = m_layout.height + kViewTop + kViewBottom;
+		height = m_layout.height + kViewTop + kViewBottom + (m_textZoom != 1 ? 14 : 0);   // (UIX1: room under the last line)
 	}
 	// (an unknown topic: the engine reported no size; the text surface has no rows)
 	m_rcTopic = RECT{0, 0, RcW(m_rcWindow), height};
@@ -172,7 +195,7 @@ void CScrMediaView::Render(bool found)
 	TileBackground();
 	if (m_text.HasPixels()) {
 		HDC dc = CreateSurfaceDC(m_text);
-		help::PaintTopic(dc, *m_title, m_layout, kViewLeft, kViewTop);
+		help::PaintTopic(dc, *m_title, m_layout, kViewLeft + m_textLeft, kViewTop + m_textTop);
 		DeleteDC(dc);
 		// PORT14 (PORT: MediaView's MVIMAGE window drew these; vendor code, not ported): the inline pictures, each pixel of the
 		// 24-bit baggage BMP written into the 16-bit text surface (Surface::SetPixel 0x47fa10 from a COLORREF)
@@ -181,6 +204,16 @@ void CScrMediaView::Render(bool found)
 				int w = 0, h = 0;
 				std::vector<uint32_t> rgb;
 				if (!m_title->Bitmap(pc.arg, w, h, &rgb)) continue;
+				if (m_textZoom != 1) {                               // (UIX1)
+					Surface one, big;
+					ShownPictures v;
+					one.Create(w, h, 24);
+					for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) one.SetPixel((uint32_t)x, y, rgb[(size_t)y * (size_t)w + (size_t)x]);
+					one.SetBitDepth(16);
+					wideframes::Piece(v, one, RECT{0, 0, w, h}, 0, 0, RECT{0, 0, pc.w, pc.h}, m_textZoom);
+					if (wideframes::Compose(big, pc.w, pc.h, nullptr, v)) m_text.BitBlt(kViewLeft + m_textLeft + pc.x, kViewTop + m_textTop + ln.baseline - pc.h, pc.w, pc.h, &big, 0, 0, kRopSrcCopy);
+					continue;
+				}
 				int top = kViewTop + ln.baseline - h;
 				for (int y = 0; y < h; y++)
 					for (int x = 0; x < w; x++) {
@@ -191,6 +224,14 @@ void CScrMediaView::Render(bool found)
 			}
 	}
 	RecalcScrollBar();
+}
+
+void CScrMediaView::CentreText()   // PORT (UIX1)
+{
+	if (m_layout.lines.empty()) return;
+	m_textLeft = m_barW / 2;
+	m_textTop = std::max(0, (RcH(m_rcTopic) - m_layout.lines.back().top - m_layout.lines.back().height - m_layout.lines.front().top) / 2);
+	Render(true);
 }
 
 void CScrMediaView::TileBackground()   // 0x5081d0
@@ -290,7 +331,7 @@ LRESULT CScrMediaView::HandleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool
 			pt.x = (int)(lp & 0xffff);
 			pt.y = (int)((uint32_t)lp >> 16);
 			SetThumbPos(pt.x, pt.y);
-			if (m_long) InvalidateRect(ScreenWnd(m_nScreenId), &m_rc, 0);   // (0x5092d0 leaves the drawing to the next message that asks for it)
+			if (m_long || m_textZoom != 1) InvalidateRect(ScreenWnd(m_nScreenId), &m_rc, 0);   // (0x5092d0 leaves the drawing to the next message that asks for it)
 			return 0;
 		}
 		break;
@@ -305,7 +346,15 @@ LRESULT CScrMediaView::HandleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool
 	return 0;
 }
 
-int CScrMediaView::ScrolledBy() const { return m_scale > 0 ? Ftol((double)((float)m_pos / m_scale)) : 0; }   // PORT (HDG1), as Draw
+int CScrMediaView::LastTopPixel() const { return m_hasBar ? std::max(0, m_textHeight - RcH(m_rc)) : 0; }   // PORT (LST1)
+void CScrMediaView::ShowFromPixel(int y)
+{
+	m_exact = std::min(std::max(0, y), LastTopPixel());
+	m_exactAt = m_pos = m_thumbPos = std::min(m_thumbMax, (int)std::floor(m_exact * (double)m_scale + .5));
+	InvalidateRect(ScreenWnd(m_nScreenId), &m_rc, 0);
+}
+
+int CScrMediaView::ScrolledBy() const { return m_exactAt >= 0 && m_exactAt == m_pos ? m_exact : m_scale > 0 ? Ftol((double)((float)m_pos / m_scale)) : 0; }   // PORT (HDG1), as Draw
 
 void CScrMediaView::Shown(ShownPictures &o) const   // PORT (HDG1): the tiles under the text, as Draw and TileBackground lay them; then the arrows
 {
@@ -313,13 +362,21 @@ void CScrMediaView::Shown(ShownPictures &o) const   // PORT (HDG1): the tiles un
 	if (!m_tile.HasPixels() || th <= 0 || off < 0) return;
 	const int end = std::min((int)m_rc.bottom, (int)m_rc.top + m_text.Height() - off);
 	for (int y = m_rc.top - off % th; y < end; y += th) {
-		AddShown(o, m_tile, m_rc.left, y);
+		if (!m_pieces.empty()) wideframes::AddPieces(o, m_pieces, m_tile, m_rc.left, y, false);   // (one piece)
+		else AddShown(o, m_tile, m_rc.left, y);
+		o.back().ground = m_pieces.size() == 1 && !o.back().flip;
 		RECT &c = o.back().clip;
 		c = RECT{c.left, std::max(c.top, m_rc.top), m_rc.left + w, std::min((int)c.bottom, end)};
 	}
 	if (!m_hasBar) return;
-	AddShown(o, m_up[m_pressed == -2 && m_nHot == -2], m_rc.right - 0x17, m_rc.top);
-	AddShown(o, m_down[m_pressed == -3 && m_nHot == -3], m_rc.right - 0x17, m_rc.bottom - 0x17);
+	const int u = m_pressed == -2 && m_nHot == -2, d = m_pressed == -3 && m_nHot == -3;
+	if (!m_arrowPieces[0].empty()) {
+		wideframes::AddPieces(o, m_arrowPieces[u], m_up[u], m_rc.right - m_barW, m_rc.top, false);
+		wideframes::AddPieces(o, m_arrowPieces[2 + d], m_down[d], m_rc.right - m_barW, m_rc.bottom - m_barH, false);
+		return;
+	}
+	AddShown(o, m_up[m_pressed == -2 && m_nHot == -2], m_rc.right - m_barW, m_rc.top);
+	AddShown(o, m_down[m_pressed == -3 && m_nHot == -3], m_rc.right - m_barW, m_rc.bottom - m_barH);
 }
 
 bool CScrMediaView::Draw(const PAINTSTRUCT &ps)   // 0x508930
@@ -333,21 +390,21 @@ bool CScrMediaView::Draw(const PAINTSTRUCT &ps)   // 0x508930
 	if (th < 0) h = 0;
 	else if (th <= h) h = th;
 	m24.BitBlt(m_rc.left, y, m_tile.Width(), h, &m_tile, 0, 0, kRopSrcCopy);
-	m24.BitBlt(m_rc.left, m_rc.top, m_text.Width(), RcH(m_rc), &m_text, 0, Ftol((double)((float)m_pos / m_scale)), kRopSrcCopy);
+	m24.BitBlt(m_rc.left, m_rc.top, m_text.Width(), RcH(m_rc), &m_text, 0, ScrolledBy(), kRopSrcCopy);
 	if (m_hasBar) {
-		RECT r{m_rc.right - 0x17, m_rc.top, m_rc.right, m_rc.bottom};
+		RECT r{m_rc.right - m_barW, m_rc.top, m_rc.right, m_rc.bottom};
 		Rect fr{r.left, r.top, r.right, r.bottom};
 		m24.FillRect(&fr, 0xf356f);
-		r = RECT{m_rc.right - 0x17, m_rc.top, m_rc.right, m_rc.top + 0x17};
+		r = RECT{m_rc.right - m_barW, m_rc.top, m_rc.right, m_rc.top + m_barH};
 		m24.BitBlt(r.left, r.top, RcW(r), RcH(r), (m_pressed == -2 && m_nHot == -2) ? &m_up[1] : &m_up[0], 0, 0, kRopSrcCopy);
-		r = RECT{m_rc.right - 0x17, m_rc.bottom - 0x17, m_rc.right, m_rc.bottom};
+		r = RECT{m_rc.right - m_barW, m_rc.bottom - m_barH, m_rc.right, m_rc.bottom};
 		m24.BitBlt(r.left, r.top, RcW(r), RcH(r), (m_pressed == -3 && m_nHot == -3) ? &m_down[1] : &m_down[0], 0, 0, kRopSrcCopy);
 		HDC dc = CreateSurfaceDC(m24);
 		DrawScrollBar(dc, m_nHot == -4, m_pressed == -4);
 		DeleteDC(dc);
 		switch (m_nHot) {
-		case -2: r = RECT{m_rc.right - 0x17, m_rc.top, m_rc.right, m_rc.top + 0x17}; break;
-		case -3: r = RECT{m_rc.right - 0x17, m_rc.bottom - 0x17, m_rc.right, m_rc.bottom}; break;
+		case -2: r = RECT{m_rc.right - m_barW, m_rc.top, m_rc.right, m_rc.top + m_barH}; break;
+		case -3: r = RECT{m_rc.right - m_barW, m_rc.bottom - m_barH, m_rc.right, m_rc.bottom}; break;
 		case -5: r = m_rcAbove; break;
 		case -6: r = m_rcBelow; break;
 		default: return true;
@@ -365,9 +422,10 @@ bool CScrMediaView::Draw(const PAINTSTRUCT &ps)   // 0x508930
 
 int CScrMediaView::HitTestScrollBar(const POINT &p)   // 0x508c40
 {
-	RECT r{m_rc.right - 0x17, m_rc.top, m_rc.right, m_rc.top + 0x17};
+	if (m_textZoom != 1 && !m_hasBar) return -1;                // (UIX1: the original presses arrows that are not there)
+	RECT r{m_rc.right - m_barW, m_rc.top, m_rc.right, m_rc.top + m_barH};
 	if (PtInRect(&r, p)) return -2;
-	r = RECT{m_rc.right - 0x17, m_rc.bottom - 0x17, m_rc.right, m_rc.bottom};
+	r = RECT{m_rc.right - m_barW, m_rc.bottom - m_barH, m_rc.right, m_rc.bottom};
 	if (PtInRect(&r, p)) return -3;
 	if (PtInRect(&m_rcThumb, p)) return -4;
 	if (PtInRect(&m_rcAbove, p)) return -5;
@@ -381,8 +439,8 @@ void CScrMediaView::RecalcScrollBar()   // 0x508d30
 	m_lineDown = 10;
 	m_lineUp = -10;
 	m_textHeight = m_text.Height();
-	m_track = RcH(m_rc) - 0x2e;
-	if (m_track + 0x2e < m_textHeight) {
+	m_track = RcH(m_rc) - 2 * m_barH;
+	if (m_track + 2 * m_barH < m_textHeight) {
 		m_thumbHeight = (int)((double)m_track / (double)m_textHeight * (double)m_track);
 		m_hasBar = true;
 	} else {
@@ -394,9 +452,10 @@ void CScrMediaView::RecalcScrollBar()   // 0x508d30
 	float d = (float)(m_textHeight - RcH(m_rc));
 	m_scale = (float)m_thumbMax / d;
 	m_thumbPos = 0;
-	if (m_long && m_scale > 0) {   // PORT (PUN1): the arrows about three lines, a page the box less a line (see ScrollText)
-		m_lineDown = std::max(1, (int)(45 * m_scale));
-		m_pageDown = std::max(1, (int)((RcH(m_rc) - 15) * m_scale));
+	m_exactAt = -1;
+	if ((m_long || m_textZoom != 1) && m_scale > 0) {   // PORT (PUN1): the arrows about three lines, a page the box less a line (see ScrollText)
+		m_lineDown = std::max(1, (int)(45 * m_textZoom * m_scale));
+		m_pageDown = std::max(1, (int)((RcH(m_rc) - 15 * m_textZoom) * m_scale));
 		m_lineUp = -m_lineDown;
 		m_pageUp = -m_pageDown;
 	}
@@ -404,20 +463,20 @@ void CScrMediaView::RecalcScrollBar()   // 0x508d30
 
 void CScrMediaView::DrawScrollBar(HDC dc, bool hot, bool pressed)   // 0x508e20
 {
-	RECT rc{m_rc.right - 0x17, m_rc.top + 0x17, m_rc.right - 1, 0};
+	RECT rc{m_rc.right - m_barW, m_rc.top + m_barH, m_rc.right - 1, 0};
 	if (m_thumbPos < 0) m_thumbPos = 0;
 	if (m_thumbPos > m_thumbMax) m_thumbPos = m_thumbMax;
 	rc.top += m_thumbPos;
 	rc.bottom = m_thumbHeight + rc.top;
 	m_rcThumb = rc;
 	m_rcBelow.top = rc.bottom;
-	m_rcBelow.bottom = m_rc.bottom - 0x17;
+	m_rcBelow.bottom = m_rc.bottom - m_barH;
 	m_rcAbove.bottom = rc.top;
 	m_rcBelow.left = rc.left;
 	m_rcAbove.left = rc.left;
 	m_rcBelow.right = rc.right;
 	m_rcAbove.right = rc.right;
-	m_rcAbove.top = m_rc.top + 0x17;
+	m_rcAbove.top = m_rc.top + m_barH;
 	HPEN p0, p1, p2, p3, p4;
 	if (pressed) {
 		p4 = CreatePen(PS_SOLID, 1, 0x131);
@@ -501,11 +560,11 @@ void CScrMediaView::MouseLeave(const POINT &)   // 0x509270
 void CScrMediaView::SetThumbPos(int, int y)   // 0x5092d0
 {
 	y -= m_drag.y;
-	int hi = (m_rcThumb.top - m_rcThumb.bottom) - 0x17 + m_rc.bottom;
-	int lo = m_rc.top + 0x17;
+	int hi = (m_rcThumb.top - m_rcThumb.bottom) - m_barH + m_rc.bottom;
+	int lo = m_rc.top + m_barH;
 	if (y < lo) y = lo;
 	else if (y > hi) y = hi;
-	m_thumbPos = m_pos = y - 0x17 - m_rc.top;
+	m_thumbPos = m_pos = y - m_barH - m_rc.top;
 }
 
 // ================================================================ CMediaDialog (TU 112)
@@ -530,6 +589,28 @@ HWND CMediaDialog::Create(RECT rc)   // 0x4f6510 (partial row)
 	std::unique_ptr<CScreenObject> &slot = f.objects[0x4e2];
 	slot.reset(new CScrMediaView(0x4e2));
 	m_view = static_cast<CScrMediaView *>(slot.get());
+	if (m_wide.HasPixels()) {                                    // PORT (UIX1): letters, pictures and leather 1.5 times as large; what is too long scrolls
+		constexpr int bar = 38, arrow = 46;
+		RECT at{kWideSide, kWideTop, kWideW - kWideSide, 2000};
+		m_view->SetRect(at);
+		s->AddObject(0x4e2);
+		m_view->Larger(kWideZoom, kWideZoom, bar, arrow);
+		m_view->SetRect(at);
+		Fill();
+		const int need = RcH(m_view->m_rcTopic), most = kWideMost - kWideTop - kWideFoot;
+		if (need <= most) m_view->CentreText();
+		if (!WideFrame(std::max(48, std::min(need, most)))) return h;
+		m14.Create(m_wide.Width(), m_wide.Height(), 16);
+		Resize(RECT{0, 0, m_wide.Width(), m_wide.Height()});
+		CenterOnMain();
+		LayoutButtons();
+		at.bottom = m_wide.Height() - kWideFoot;
+		m_view->SetRect(at);
+		InvalidateRect(h, nullptr, 0);
+		InvalidateRect(f.mainWnd, nullptr, 0);
+		s->m_busy = false;
+		return h;
+	}
 	m_view->SetRect(RECT{m_left.Width(), 10, m_top.Width() - m_right.Width(), 2000});
 	s->AddObject(0x4e2);
 	Fill();
@@ -550,6 +631,36 @@ HWND CMediaDialog::Create(RECT rc)   // 0x4f6510 (partial row)
 	InvalidateRect(f.mainWnd, nullptr, 0);
 	s->m_busy = false;
 	return h;
+}
+
+bool CMediaDialog::Scrolls() const { return m_wide.HasPixels(); }
+
+LRESULT CMediaDialog::WindowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, bool def)   // PORT
+{
+	if (Scrolls() && ScrollKeys(msg, wp)) return 0;
+	return CMessageDialog::WindowProc(h, msg, wp, lp, def);
+}
+
+bool CMediaDialog::ScrollKeys(UINT msg, WPARAM wp)   // PORT (PUN1)
+{
+	if (!m_view) return false;
+	const int line = (int)(15 * m_view->m_textZoom), page = RcH(m_view->m_rc) - line;
+	int by = 0;
+	if (msg == WM_MOUSEWHEEL) {
+		m_view->ScrollText(-(SHORT)(wp >> 16) * 3 * line / WHEEL_DELTA);
+		return true;
+	}
+	if (msg != WM_KEYDOWN) return false;
+	switch (wp) {
+	case VK_UP: by = -line; break;
+	case VK_DOWN: by = line; break;
+	case VK_PRIOR: by = -page; break;
+	case VK_NEXT: by = page; break;
+	case VK_HOME: by = -1000000; break;
+	case VK_END: by = 1000000; break;
+	}
+	if (by) m_view->ScrollText(by);
+	return by != 0;
 }
 
 void CMediaDialog::Fill()

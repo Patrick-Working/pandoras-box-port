@@ -203,6 +203,7 @@ public:
 	std::set<unsigned> m_trays[5];             // +0x28364
 	std::vector<Piece> m_pieces;               // +0x283b4
 };
+constexpr int kTabsBottom = 0x2a;               // PAN1: the lower edge of the tabs (kTabStrip): the board begins below it
 JesseStripsObject *Live();                     // the open puzzle when it is a Jesse's Strips puzzle
 
 // the hook's texts (build/REF28/hook/testhook.cpp th_jstext; docs/EVENT_LOG_V9_DRAFT_REF28.md): dump = 0 the event log's `pz` lines, 1 the

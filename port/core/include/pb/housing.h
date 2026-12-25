@@ -23,12 +23,13 @@ namespace pb {
 namespace housing {
 
 enum class Cmd {
-	None, Menu, Back, Help, Magnifier, Rotate, RotateBack, Flip, ViewLeft, ViewRight, Grid, Slow, Normal, Fast, Blue, Yellow, Red, Green, Eraser, ClearAll, Animate, Remove, Pause, Hint, Restart, Free,
+	None, Menu, Back, Help, Magnifier, Rotate, RotateBack, Flip, ViewLeft, ViewRight, Grid, Slow, Normal, Fast, Blue, Yellow, Red, Green, Eraser, ClearAll, Undo, Animate, Remove, Pause, Hint, Restart, Free,
 	Labels,          // the housing's own row under the menu's: the names under the buttons on or off
 	Hd,              // and the sharper pictures on or off (only when there are any)
 	HdWork,          // HDP1: the row that opens the box "HD Textures", and that box's own buttons
 	HdGui, HdAll, HdStart, HdStop, HdClose,   // Interface Only, Everything, Go On, Stop, Back
 	HdPack,          // PACK1: the row "Load HD Pack"
+	Tutorial, Gallery, PuzzlesOnly, Options, Load,   // UIX1: the main menu's five, long copper plates with their word on them
 	Row0 = 100   // Row0 + i: the i-th row of the open drop menu
 };
 const char *NameOf(Cmd c);           // "menu", "rotate-back", "row0" ... (tests, logs)
@@ -36,7 +37,7 @@ Cmd CmdOf(const std::string &name);   // Cmd::None when there is no such name
 
 // one input the game gets
 struct Step {
-	enum Kind { Move, Down, Up, Park, KeyDown, KeyUp } kind = Move;
+	enum Kind { Move, Down, Up, Park, KeyDown, KeyUp, TakeBack } kind = Move;   // (TakeBack: Undo in Find and Fill, the one thing the original has no input for)
 	int x = 0, y = 0;                 // frame coordinates (Move, Down, Up, Park)
 	unsigned vk = 0;                  // KeyDown, KeyUp
 };
@@ -52,6 +53,8 @@ struct Item {
 	unsigned id = 0;                  // the game's own small button for it (0: none)
 	int face = 0;                     // its picture (Art::Face's key; 0, or a missing one: drawn, SIGN)
 	bool mirror = false;
+	std::string word;                 // UIX1: what stands ON it: a copper plate of the housing's, not the game's picture
+	bool hot = false;                 // the keyboard stands on the game's button: lit as under the pointer
 	std::string number;               // how many are left, on the button as the game has it; NX, NY: the middle of its base line in the button's picture
 	int nx = 0, ny = 0;
 	double px = 0, py = 0, pw = 40, ph = 40;   // the picture's box (Art::FaceBox)
@@ -97,7 +100,20 @@ bool Listens();                       // (TCH3) the open puzzle hears the mouse 
 bool LiftDeaf();                      // Slices, before it has taken the pointer: it hears a lift only over its own window, and waits for it for ever
 // TCH2: how far above a finger the piece it drags is to stand, in frame pixels (0: no piece is being dragged at this moment). Focus Point has none: its
 // piece stays where it is until the exchange
-int DragLift(double zoom = 1);         // (TCH3: ZOOM times enlarged the finger hides so much less of the picture)
+int DragLift(double zoom = 1);         // (PAN1: in the pixels of the picture as it is not enlarged; ZOOM: how large a piece of Overlap stands there)
+// PAN1: the part of the picture that two fingers enlarge: the puzzle's field. The game's rails and posts, the column of pieces, the pictures to look for and the
+// tabs of Jesse's Strips stay as they are. From the game's own layout, in frame pixels; the puzzle's window round it
+struct Field { int left = 0, top = 0, right = 0, bottom = 0, winLeft = 0, winTop = 0, winRight = 0, winBottom = 0;
+	bool Has(int x, int y) const { return x >= left && x < right && y >= top && y < bottom; }
+	bool operator==(const Field &o) const { return left == o.left && top == o.top && right == o.right && bottom == o.bottom; } };
+bool FieldOf(Field &f);
+// PAN1: a press on the field's pixel X, Y (of the frame) takes no piece: each type is asked by its own test, and nothing is changed by asking. Image Hole and
+// Rotascope have no pieces to take, every press is a click; Find and Fill clicks with the lift, but with the magnifier on (SCAN) the finger looks for the place
+bool NothingToTake(int x, int y, bool scan);
+// PAN1: the piece that hangs on the pointer or is dragged out of the column (Overlap, Outer Layer), and what the picture has under it: X, Y, W, H its box in the
+// frame, ATX, ATY the pointer it was drawn for; PIECE: 0x8000 where it has nothing. In the other types a piece is always inside the field
+struct Carried { int x = 0, y = 0, w = 0, h = 0, atX = 0, atY = 0; std::vector<uint16_t> piece, under; };
+bool CarriedNow(Carried &c);
 const void *ZoomHere();               // TCH3: which puzzle: a puzzle stands on the screen, nothing in front of it, no film: two fingers may enlarge its picture
 bool AimsFirst();                     // Find and Fill: a press fills at once, so with the magnifier on the finger points and the lift presses
 // TCH3: Overlap with nothing in the hand: the stack whose top piece Rotate turns (-1: none), the one the player used last, else the first with a piece; and
@@ -141,6 +157,8 @@ constexpr double kArrow = 1.6;        // times the game's size
 constexpr double kArrowGap = 24;      // between the bodies of a pair (the owner, 2026-12-24: more room between them)
 // the input that does C now; empty = the game would not take it at this moment
 std::vector<Step> StepsOf(Cmd c);
+void TakeBack();                      // PAN1: Step::TakeBack: the last fill, erase or Clear All of Find and Fill is undone, if it still can be
+void KeepUndo();                      // PAN1: from now on Find and Fill keeps what each of them changed
 
 struct Place {
 	Item item;
@@ -156,22 +174,39 @@ struct Place {
 	double HitW() const { return std::max(hitW, std::max(w, kLeast)); }   // never smaller than 48 x 48
 	double HitH() const { return std::max(hitH, std::max(h, kLeast)); }
 	static constexpr double kLeast = 48;
+	double fingerW = 0, fingerH = 0;     // ZON1 (pb/touch_zones.h): the same for a finger, as near 67 as the buttons stand apart (the mouse: HitW, HitH)
 	double labelW = 0;                // room for the label (0 = none)
 	double labelY = 10;               // its middle, below the body
+	double name = kNameLeast;         // UIX4: the letters of its name, one size for a row or a column; em
+	static constexpr double kNameMost = 18, kNameLeast = 12.5;   // (18: a line of 22 units)
+	std::vector<std::string> lines;   // UIX1: Item::word as it is written: one line or two, the letters' size (one for all of a group)
+	double letters = 0;
+	double WordX() const;             // the word's middle; the foot of its line I's capitals, both in units (E3)
+	double WordBase(size_t i) const;
+	bool ends = true;                 // the plate has its two handles (E4); false: no room for them
 };
 struct RowPlace {                    // in the units of the game's picture
 	Item item;
 	double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+	double letters = 19;              // UIX1: em
+	double finger0 = 0, finger1 = 0;  // ZON1: from where to where a finger presses it
 };
 struct Layout {
 	std::vector<Place> left, right;
 	std::vector<RowPlace> rows;       // the open menu's, on its box over the game's picture
 	bool plate = false;
+	double post = kPost;              // the right side's: narrower, or none, where the main menu's plates need the room
 };
+// UIX1, the owner's rules for a button's word (docs/UI_STANDARD.md E1 - E7)
+constexpr double kBarH = 64, kBarStep = 76, kBarTop = 185;    // the plates: height, from one to the next, the first one's upper edge
+constexpr double kWordPad = 14, kWordLeast = 18, kWordMost = .40, kCapital = .689, kWordStep = 1;   // free beside the word; the smallest letters (a line of 22 units); capitals to the height; a capital, em; from line to line, em
+constexpr uint32_t kWordInk = 0x3f0f00, kWordGrey = 0x1c0a04;   // its colours
+constexpr double kLeastPost = 16;                              // the post at the edge: a narrower one is none
+constexpr double kBarEnd = 6.0 / 25, kBarEndR = 7.0 / 25, kBarBody = 23.0 / 25, kBarMid = 12.1 / 25, kBarRim = 4.5 / 25;   // the handles' widths, the plate's height without its lower side, the middle between its engraved lines, its rim as far as the engraved line: all to the height
 constexpr double kMinSide = 400 / 3.0;   // the side at 16:9; a side is never narrower (the owner, 2026-12-24): bars above and below instead
 // the menu (the owner, 2026-12-24: "a pop up selection dialog in the widescreen mode"): the game's large box in the middle of its picture, the same at
 // every size; the game's small drop-down is open under it and not to be seen
-constexpr int kMenuX = 159, kMenuY = 66, kMenuW = 482, kMenuH = 468;
+constexpr int kMenuX = 159, kMenuY = 34, kMenuW = 482, kMenuH = 552, kMenuDisc = 468;   // (KMENUDISC: the disc's picture; the rest is its plain wood once more)
 constexpr double kFullSide = 210;    // from here on: the plate and three buttons in a row
 Layout Arrange(const State &s, double units);
 bool Leaves(Cmd c);                  // leaves, stops or throws away: only above kHotZone, away from the thumbs (PORT_WIDE_TOUCH.md 3.1)
@@ -207,7 +242,7 @@ public:
 	uint32_t MenuRevision() const { return m_rev[2]; }
 
 	// the pointer in output pixels. true = it is the housing's (the game must not get it): from a press on a panel until its lift
-	bool PointerDown(double x, double y);
+	bool PointerDown(double x, double y, bool finger = false);   // (FINGER: until its lift the larger places count)
 	bool PointerMove(double x, double y);
 	bool PointerUp(double x, double y);
 	// TCH3: a second finger while the first one carries a piece: a press on a button that turns it works at once. true = it was one
@@ -215,7 +250,7 @@ public:
 	void PointerCancel();                                     // the system took the pointer: nothing is done
 	void Hover(double x, double y);                           // the mouse, no button held: the button under it lights up as the game's own do
 	Cmd Hovered() const { return m_hover; }
-	Cmd HitTest(double x, double y) const;                    // the button under a point (Cmd::None: none)
+	Cmd HitTest(double x, double y, bool finger = false) const;   // the button under a point (Cmd::None: none)
 	Cmd Held() const { return m_held; }
 	bool HeldInside() const { return m_inside; }
 
@@ -238,6 +273,8 @@ public:
 	bool LabelsOn() const { return m_labels; }                // the names under the buttons (off: only under the one pressed or pointed at)
 	void SetLabels(bool on) { m_labels = on; }
 	bool HdOn() const { return m_art.SharpShown(); }          // the sharper pictures are there and shown
+	double PageLetters() const { return m_pageLetters; }      // (tests) the box HD Textures: em
+	bool HasSharp() const { return m_art.Sharp() != nullptr; }   // there are some, shown or not
 	void SetHd(bool on);
 	void NewSharp(std::shared_ptr<const HdUi> hd, Directory *screens);   // the file hdui was made or has grown: all drawn from it is drawn again
 	void OfferPack(bool on) { m_packRow = on; }               // PACK1: "Load HD Pack", a row of the menu, or a button in the box of UseWork (its pages are the program's, not the housing's)
@@ -253,6 +290,9 @@ public:
 	Box Loupe() const;                                        // where the enlarged part is shown, output pixels: over the plate, else over the left side's top
 	static constexpr double kLoupe = 2.5;                     // times the size it has in the picture
 	const std::string &Note() const { return m_note; }
+	// UIX4: the note as it is written on the plate, WIDTH units wide: its lines; SIZE: em, STEP: from line to line, both units
+	static std::vector<std::string> NoteLines(const std::string &t, double width, double &size, double &step);
+	static constexpr double kNoteMost = 18, kNoteHigh = 138;   // (its letters; the field it stands in)
 	bool m_plantNote = false;                                 // tests only (tests/wide_suite.py): the note then survives its screen, an error
 	const State &Now() const { return m_state; }
 	const Layout &Places() const { return m_layout; }
@@ -263,7 +303,7 @@ private:
 	void Fire(Cmd c);
 	void Tell(Cmd c);
 	bool CanPress(Cmd c) const;
-	const Picture &ButtonPicture(const Item &i, int w, int h, bool down, bool hover);
+	const Picture &ButtonPicture(const Item &i, int w, int h, bool down, bool hover, bool ends = true);
 	void Dress(std::vector<Item> &v);
 	Art m_art;
 	State m_state;
@@ -275,6 +315,7 @@ private:
 	void TakeNote();
 	uint32_t m_rev[3] = {0, 0, 0};
 	Picture m_menuBox;
+	mutable double m_pageLetters = 0;  // UIX1: PaintPage, em
 	int m_w = 0, m_h = 0;
 	double m_s = 1, m_units = 0;
 	Box m_free, m_frame, m_left, m_right;                      // (m_free: the output without a cut-out)
@@ -285,6 +326,7 @@ private:
 	bool m_page = false;
 	void PaintPage(Picture &o) const;
 	bool m_packRow = false, m_packAsked = false;
+	bool m_finger = false;
 	bool m_down = false, m_inside = false, m_magnifier = false;
 	std::deque<Step> m_steps;
 	std::map<int, Picture> m_panel;                           // by side and plate

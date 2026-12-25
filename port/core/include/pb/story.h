@@ -78,6 +78,8 @@ public:
 	bool f84 = false;                // pressed
 	int f88 = 0, f8c = 0;            // the text id's tens / units (the story music)
 	pbwin::RECT rc90{};              // the text rectangle (m_rc inset by 15)
+	void WideFonts();                // PORT (UIX4)
+	int m_em = 14;                   // PORT (UIX4): the letters' height
 };
 
 class CMissionScreen : public CScreen {   // vtable 0x5863c0, screen 250
@@ -102,6 +104,7 @@ public:
 	std::string m_text;
 	pbwin::RECT m_rcLabel{};
 	Surface m_back, m_mask;
+	bool m_right = true;                                                 // PORT (UIX4): it stands to the right of its mark
 };
 
 struct CitySpot { pbwin::POINT label, mark; bool leftAlign; };   // g_005ba8a0[36] (20 bytes each)
@@ -111,6 +114,7 @@ class CMapScreen : public CScreen {   // vtable 0x5865ec, screen 400
 public:
 	void OnEntered() override;                                           // slot 6 0x405340 (FirstVisitHelp)
 	bool Enter(pbwin::HWND h, Surface *back) override;                  // slot 9 0x41ed00 (equivalent row)
+	void WideEnter();                                                    // PORT (UIX4)
 	bool Leave(int next) override;                                       // slot 10 0x421b10
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x422560 (partial)
 	bool Paint(const pbwin::PAINTSTRUCT &ps) override;                   // slot 12 0x422130
@@ -137,6 +141,7 @@ public:
 	std::string m_pathDotName;               // "403b.bmp"
 	bool m_bWalking = false;
 	pbwin::HGDIOBJ m_redPen = nullptr, m_blackPen = nullptr;
+	std::shared_ptr<wideframes::SoftEdge> m_nameEdge;   // PORT (UIX4): round the trickster's name
 	pbwin::HFONT m_font398 = nullptr, m_font39c = nullptr, m_font3a0 = nullptr;
 	double m_walkStart = 0, m_walkStart0 = 0;
 	uint32_t m_seaNext = 0;
@@ -169,6 +174,7 @@ public:
 	~CCityScreen() override;                                             // 0x4034f0
 	void OnEntered() override;                                           // slot 6 0x405340 (FirstVisitHelp)
 	bool Enter(pbwin::HWND h, Surface *back) override;                  // slot 9 0x403be0
+	void WideEnter();                                                    // PORT (UIX4)
 	bool Leave(int next) override;                                       // slot 10 0x404e10
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x404fc0
 	bool Paint(const pbwin::PAINTSTRUCT &ps) override;                   // slot 12 0x4053e0
@@ -232,7 +238,7 @@ extern TestLog<std::string> g_cityLog;   // PORT test hook: messages / steps of 
 void RegisterStoryCommands();
 // ---------------------------------------------------------------- the drop-down menu, the Save / Load / Options dialogs (M9)
 void ShowDropMenu();                         // 0x414290 (command 0x36)
-struct MenuUnder { int left = 0, top = 0, w = 0, h = 0; std::vector<uint16_t> px; };
+struct MenuUnder { int left = 0, top = 0, w = 0, h = 0; std::vector<uint16_t> px; std::shared_ptr<TextNotes> notes; };   // (NOTES: TXT1, the texts there)
 extern MenuUnder g_menuUnder;            // PORT: the screen under the open menu, for the wide view (it shows a box of its own); w 0: not open
 extern int g_menuSelected;               // PORT: the selected item of the open menu (-1: none), for the wide view
 extern TestLog<std::string> g_menuLog;   // PORT test hook
@@ -244,7 +250,17 @@ int RunLoadDialog();                         // CLoadDlg(0x65) modal: 1 = a save
 void ShowOptionsDialog();                    // COptionsDlg(0x67) modal
 void ShowCreditsDialog();                    // CCreditsDialog(0x4b1) modal 0x4279b0 (APP1, ui_about.cpp)
 void ShowAboutDialog();                      // CAboutDialog(0x4b2) modal 0x427a30 (APP1, ui_about.cpp)
+extern std::string g_aboutStandIn;           // PORT (UIX1): not empty: shown in that box in place of the disc's text (the tests' pictures show nobody's data)
+struct AboutSize { int lines, width, first, last; };   // the disc's own text in that box: its widest line, its first and last base line
+AboutSize MeasureAbout();
 void ShowEulaDialog();                       // PORT: the disc's EULA.RTF in a box (PUN1, ui_eula.cpp; the original: WordPad, 0x427960)
+// PORT (UIX1): "Port Info", the same button in the wide view (ui_eula.cpp). What only the program knows, and the way to open a web page
+struct PortFacts { std::string version, hd; };   // HD: "on", "off", "" = none loaded
+extern std::function<PortFacts()> g_portFacts;
+extern std::function<void(const std::string &)> g_openAddress;
+void ShowPortInfo();
+bool PortInfoLink(pbwin::RECT &r);           // (tests) the place of its link in the box in front; false: not to be seen
+extern int g_linkPlant;                      // (tests) planted errors: 1 opens while it is held, 2 opens without having been pressed
 std::string FindEulaFile();                  // its game path, "" = not there
 std::string AboutText();                     // the text of that box, one line per CR; without the original's product ID line
 void RegisterSaveLoadCommands();             // 0x2bf, 0x2c0, 0x2c2, 0x2c3, 0x2cb, 0x2cc, 0x2cd

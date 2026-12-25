@@ -54,6 +54,7 @@ struct DibImage {
 };
 
 class Surface;
+struct TextNotes;                           // PORT (TXT1, pb/text_notes.h): the texts that were drawn into it; the WIDE view only
 
 // CDIBSurfaceData (0x38 bytes). PORT: the GDI fields (+0x04 hdc, +0x08 nDCLock, +0x0c bPooledDC, +0x10 hOldBitmap,
 // +0x14 hBitmap) are not needed; the palette object (+0x30 CGfxHPalette) is the colour table below (it mirrors the
@@ -75,6 +76,7 @@ struct SurfaceData {
 	// RIMs) GDI's row y is the block's y-th row from the start, i.e. the picture upside down. Software routines use
 	// row0 + y * pitch and are not affected. ORIGINAL BEHAVIOUR kept (checked in tests/m2_emu.py).
 	bool dib = false;
+	std::shared_ptr<TextNotes> notes;       // PORT (TXT1): null in ORIGINAL and where no text lies
 	void SetRow0() { row0 = store.empty() ? nullptr : pitch < 0 ? store.data() - (int64_t)(height - 1) * pitch : store.data(); }
 	uint8_t *GdiRow(int y) { return (!dib && pitch < 0) ? store.data() + (int64_t)y * -pitch : row0 + (int64_t)y * pitch; }
 };
@@ -97,6 +99,7 @@ public:
 
 	// ---- access (inline in the original: Lock 0x40c640 = GdiFlush + pRow0, PixOff 0x40c670)
 	SurfaceData &Data() const { return *m_d; }
+	std::shared_ptr<const SurfaceData> Hold() const { return m_d; }          // PORT (LST2): as long as it is held no other picture can have its place in memory
 	bool HasPixels() const { return !m_d->store.empty(); }
 	uint8_t *Lock() const { return m_d->row0; }
 	int Width() const { return m_d->width; }

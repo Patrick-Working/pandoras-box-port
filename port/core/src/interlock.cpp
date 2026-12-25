@@ -1288,6 +1288,17 @@ void InterlockObject::BuildDragImage()   // 0x5106a0
 	m_halfH = (r.bottom - r.top) / 2;
 }
 
+bool InterlockObject::PieceUnder(Pt pt)   // PAN1: PickPiece's test alone
+{
+	for (int i : m_zorder) {
+		Strip *s = GetPiece(i);
+		if (!s || s->IsHidden()) continue;
+		PolyRgn r = StripRegion(*s, m_startPos[i].x, m_startPos[i].y, m_sizes[i]);
+		if (!r.null && r.Contains(pt.x, pt.y)) return true;
+	}
+	return false;
+}
+
 bool InterlockObject::PickPiece(Pt pt, bool quiet)   // 0x510950 (from the TOP of the z-order down; the hit moves to the top)
 {
 	m_selected = -1;

@@ -21,8 +21,8 @@ THE WIDE VIEW (new, for trying out)
 Double-click "Start in the wide view.cmd". Large buttons then stand beside the game's picture, and their small copies in the picture are
 hidden. The program remembers the view; "Start in the original view.cmd" goes back to the game's own 4:3 picture. The menu's row
 "Button Labels" shows or hides the names under the large buttons.
-The magnifier works in every puzzle. In a puzzle, two fingers on a touch screen enlarge the picture up to three times and move it; a
-tap with two fingers shows all of it again. With a mouse: hold Ctrl and turn the wheel.
+In a puzzle of the wide view, two fingers on a touch screen enlarge the picture up to three times; then one finger slides it, and a tap
+with two fingers shows all of it again. With a mouse: hold Ctrl and turn the wheel. Lists and long texts can be swiped.
 
 SHARPER PICTURES (HD PACK, new, for trying out)
 In the wide view the menu's row "Load HD Pack" loads a file with sharper pictures for the buttons, boxes, map and cities, from this PC

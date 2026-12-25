@@ -27,7 +27,7 @@ void TouchMapper::Follow(int x, int y)
 {
 	m_fx = x;
 	m_fy = y;
-	m_far = std::max(m_far, std::max(std::abs(x - m_downX), std::abs(y - m_downY)));
+	m_far = std::max(m_far, std::max(std::abs(x - m_downX) - (m_cfg.slide ? m_cfg.aside : 0), std::abs(y - m_downY)));
 	m_x = x;
 	m_y = y;
 	const int full = m_cfg.lift ? m_cfg.lift() : 0;
@@ -48,7 +48,8 @@ void TouchMapper::Down(int64_t finger, int x, int y, uint64_t ms)
 		m_far = 0;
 		m_farMs = 0, m_park = m_upDue = m_late = false;
 		m_hold = m_cfg.hold > 0 && !(m_cfg.aim && m_cfg.aim());   // (one that aims presses nothing before its lift)
-		if (Waits(ms)) m_state = State::Wait;
+		if (m_cfg.slide) m_state = State::Slide, m_hold = false;
+		else if (Waits(ms)) m_state = State::Wait;
 		else Press();
 		return;
 	}
@@ -87,7 +88,7 @@ void TouchMapper::Move(int64_t finger, int x, int y, uint64_t ms)
 	if (m_cfg.wide) {
 		Tick(ms);
 		Follow(x, y);
-		if (m_state == State::Wait) return;
+		if (m_state == State::Wait || m_state == State::Slide) return;
 		if (m_state == State::Left && m_cfg.wait && m_cfg.wait()) { m_late = true; return; }   // (a turn of the piece it carries is on its way)
 		if (m_state == State::Aim || m_state == State::Look || m_far > m_cfg.slop) m_sink->Move(m_x, m_y);
 		if (m_state == State::Left && m_far > m_cfg.slop) Told(ms);
@@ -112,6 +113,10 @@ void TouchMapper::Up(int64_t finger, int x, int y, uint64_t ms)
 		Tick(ms);
 		Follow(x, y);
 		m_hold = false;                                        // (a tap: no second finger comes any more)
+		if (m_state == State::Slide) {
+			if (m_far > m_cfg.slop) { Finish(); return; }
+			m_state = State::Wait;                                // (a click, as soon as nothing is in its way)
+		}
 		if (m_state == State::Wait && !Waits(ms)) { m_upDue = true; Tick(ms); return; }
 		if (m_state == State::Wait || (m_state == State::Left && m_cfg.wait && m_cfg.wait())) { m_upDue = true; return; }
 		if (m_state == State::Look) { Finish(); return; }

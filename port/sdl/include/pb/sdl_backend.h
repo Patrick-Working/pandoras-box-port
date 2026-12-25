@@ -46,6 +46,7 @@ class Housing;
 struct Cover;
 struct Arrow;
 struct Picture;
+class TextView;
 } // namespace housing
 } // namespace pb
 struct SDL_Rect;
@@ -110,9 +111,17 @@ public:
 	struct { int x = 0, y = 0, w = 0, h = 0; } WideSafe;  // (tests) the output's part without a cut-out, in pixels, in place of what the system says
 	pb::housing::SharpView *SharpMaker() const;           // (tests) whoever makes it, null: no file
 	const pb::housing::Picture *SharpNow() const;         // (tests) the sharper layer as it is drawn, null: none
+	pb::housing::TextView *TextNow() const;                // (tests) TXT1: the texts as they are drawn, null: ORIGINAL
+	const pb::housing::Picture *LettersNow(bool field = false) const;       // (tests) the layer with them, null: none; FIELD: that over the enlarged field
+	const std::vector<uint16_t> &TextureNow() const;      // (tests) the pixels of the frame's texture
+	pbwin::POINT PressDue() const { return pbwin::POINT{m_touch.DownX(), m_touch.DownY()}; }   // (tests) SlidesNow: where the press will be that comes with the lift
+	bool SwipesNow() const;                                // (tests) LST1: a list or text that was swiped still runs on
+	bool SlidesNow() const { return m_touch.Slides(); }    // (tests) the finger in the picture moves it, or will
 	struct FingersState { bool picture = false, housing = false, enlarged = false, two = false; };   // (TWO: two fingers enlarge the picture)
 	uint64_t Redraws() const { return m_redraws; }        // (tests)
 	FingersState FingersNow() const;                      // (tests) a finger the game's picture has, one on a large button; the enlarged part is shown
+	bool StripOn() const;                                 // (tests) LST2: a long text is shown by its strip
+	void StripNever(bool on);                             // (tests) all of it anew at every step, as every other text
 	int WidePlant = 0;                                    // (tests) 1 .. : planted errors, sdl_wide.cpp
 	bool IsFullscreen() const;
 	void SetFullscreen(bool on);
@@ -122,6 +131,12 @@ public:
 	void SetGeometry(int windowW, int windowH, int pixelW, int pixelH);
 	const pb::Viewport &CurrentViewport() const { return m_zoom > 1 ? m_zoomed : m_view; }   // where the frame's 800 x 600 pixels are drawn
 	double ZoomNow() const { return m_zoom; }              // (TCH3, WIDE) 1 .. 3: more than 1: only a part of it is seen, in the picture's own place
+	// PAN1: only the puzzle's field is enlarged (pb::housing::FieldOf); the rest of the picture stays at M_VIEW. Where the output's point PX, PY and the
+	// frame's pixel X, Y are drawn, and the field's place on the output
+	const pb::Viewport &LookAt(double px, double py) const;
+	const pb::Viewport &LookOf(int x, int y) const;
+	SDL_Rect FieldSeen() const;
+	bool CarriedApart() const;                             // (tests) a piece is drawn on its own
 	SDL_Window *Window() const { return m_window; }
 	SDL_Renderer *Renderer() const { return m_renderer; }
 	SDL_Texture *Texture() const { return m_texture; }   // (tests)
@@ -158,6 +173,23 @@ public:
 
 private:
 	bool ToFrame(double wx, double wy, int *fx, int *fy) const;
+	// PAN1: the fingers' rules (m_touch) reckon in the pixels of the picture as it is when nothing is enlarged; on its way to the game a place is
+	// that of what is SEEN there: in the field the enlarged picture's, elsewhere the same
+	class SeenSink : public pb::PointerSink {
+	public:
+		explicit SeenSink(Backend &b) : m_b(b) {}
+		void Move(int x, int y) override;
+		void Button(int button, bool down, int x, int y) override;
+		void Neutral(int x, int y) override { pb::PbwinPointerSink().Neutral(x, y); }
+	private:
+		Backend &m_b;
+	};
+	void SeenAt(int *x, int *y, bool carried) const;       // from the picture not enlarged to the game's pixel seen there; CARRIED: it stays over the puzzle
+	void UnseenAt(int *x, int *y) const;                   // the other way
+	void WideSlide(double px, double py, bool lands);      // one finger moves the enlarged picture
+	bool WideSwipe(const SDL_Event &e, int fx, int fy);    // (LST1) one finger swipes a list or a text; false: this event is none of it
+	void WideCarry(const pb::Surface &screen);             // the piece on the pointer taken out of the picture, to be drawn on its own
+	void WideCarried();
 	void Redraw();
 	void UpdateGeometryFromWindow();
 	bool Upload(const pb::Surface &screen, const pb::Rect &dirty);   // false: no texture could be made
@@ -170,8 +202,17 @@ private:
 	void WideGeometry();
 	void WideCovers(const pb::Surface &screen, const pb::Rect &fresh, bool all);
 	void WideDraw();
-	void WideSharp();                                      // HDU1: the sharper layer, right over the game's picture
-	void WideShown(const SDL_Rect &r, const uint16_t *px, int stride);   // R of the frame's texture has got these pixels (STRIDE: from line to line)
+	void WideSharp(bool field);                            // HDU1: the sharper layer, right over the game's picture; FIELD: the enlarged part
+	bool m_noStrip = false, m_backTaken = false;
+	bool WideBack(bool down, bool repeat);
+	void WideStrip();                                       // LST2: is a long text scrolled: which rows of the frame its strip shows
+	void WideStripDraw(bool ground);                        // its ground (over the HD layer), its letters
+	void WideWhole() const;                                 // (tests) every layer as it would be without the strip; the next picture has it again
+	void WideSharpNow();                                    // the HD layer brought up to date
+	void WideText();                                        // TXT1: the texts of the game looked for anew, their old letters taken out of the texture
+	void WideLetters(const pb::Rect *part, bool field = false);   // and drawn; PART: only what lies there (pixels of the frame), over a movie
+	bool WideSends() const;
+	void WideShown(const SDL_Rect &r, const uint16_t *px, int stride, bool sent = true);   // R of the frame's texture has got these pixels (STRIDE: from line to line)
 	bool WideSeeArrows(const pb::Surface &screen);
 	void WideMark();
 	void WideMenu();                                         // ALN1: the menu's box
@@ -179,13 +220,15 @@ private:
 	void WideHideMenu();
 	void WideArrows();                                       // ALN1: the tray arrows, large
 	void WideAim(int *x, int *y, bool press) const;          // a place near a tray arrow -> the arrow
+	bool WideZone(double px, double py, int64_t finger);     // ZON1: a finger lands at an output pixel: it counts for something near it (Wide::zone)
+	bool WideZoned(double px, double py, int64_t finger, bool down, int *fx, int *fy);   // the place the game gets for it; false: not such a finger
 	void WideLetGo();
 	void LetFingerGo();
 	void Forget(int64_t finger);
 	pb::TouchConfig WideTouch() const;                    // the touch rules of the WIDE view (pb/touch.h)
 	void WideLoupe();
 	void WideZoom(double zoom, double x, double y, double outX, double outY);   // the frame's point X, Y comes to OUTX, OUTY
-	void WideClip(bool on);                               // draw only in the picture's place
+	void WideClip(bool on);                               // draw only in the field's place
 	void WideReturn();                                    // the app was away in the midst of a drag
 	void WidePark();
 	void WideDropTextures();
@@ -209,6 +252,7 @@ private:
 	int m_winW = 0, m_winH = 0, m_pixW = 0, m_pixH = 0;
 	pb::Viewport m_view, m_zoomed;
 	double m_zoom = 1;
+	SeenSink m_seen{*this};
 	pb::TouchMapper m_touch;
 	void ShowAgain();
 	int m_againLeft = 0;                                      // back in front: the picture is shown some more times

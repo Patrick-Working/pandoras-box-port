@@ -34,6 +34,7 @@
 #include <vector>
 
 namespace pb {
+namespace wideframes { struct SoftEdge; }
 
 class CScreen;
 class CScreenObject;
@@ -106,6 +107,14 @@ struct ShownPicture {
 	pbwin::RECT clip{};             // only this part of the frame is drawn (the text of a help box is scrolled)
 	bool button = false;            // its edges show what lies round it, too
 	bool mask = false;              // laid over through an alpha map
+	// UIX1 (pb/wide_frames.h): one of the pieces a larger picture of the wide view was made of: ZOOM times enlarged, upside down; AS: that picture, which lies
+	// at AX, AY (what is seen is compared with it, not with S)
+	double zoom = 1;
+	bool flip = false;
+	const Surface *as = nullptr;
+	int ax = 0, ay = 0;
+	int layer = 0;                  // LST2: 0: the screen's; 1 .. of the box so high above it
+	bool ground = false;            // LST2: one of the tiles under a long text, which is scrolled: all of it can be made once for each place between two pixels
 };
 using ShownPictures = std::vector<ShownPicture>;
 void AddShown(ShownPictures &o, const Surface &s, int x, int y);          // all of S; nothing when it has no pixels
@@ -172,6 +181,8 @@ public:
 	pbwin::HFONT f60 = nullptr;
 	std::string s64;                // caption
 	std::string s68;                // status text
+	std::shared_ptr<wideframes::SoftEdge> m_edge;   // PORT (UIX4): a soft dark edge round the letters (pb/wide_frames.h)
+	int m_lineStep = 0;             // PORT (UIX4): a text of two lines, parted by \n: from the first to the second
 };
 
 // CHotSpot (vtable 0x58c2f4, 0x44 bytes, type 4)
@@ -278,6 +289,8 @@ public:
 	uint32_t m_mode = 0;            // +0x210 1 push, 2 toggle, 3 radio
 	pbwin::HFONT m_font = nullptr;  // +0x30
 	Surface m_face[5];              // +0x214
+	Surface m_disc, m_discMask;     // PORT (UIX1): the disc's strip, where the faces are larger ones made of it
+	ShownPictures m_pieces[5];      // PORT (UIX1): what a larger face of the wide view is made of (empty: the disc's own face)
 	Surface m_mask[5];              // +0x23c
 	Surface bmp;                    // +0x264 the disabled face (an alpha map)
 	std::string m_label;            // +0x26c drawn on the face
@@ -347,6 +360,9 @@ public:
 	void ScrollToSelection();                                            // 0x5054d0
 	void ScrollToHover();                                                // 0x5055b0
 	void DragThumb(const pbwin::POINT &pt);                              // 0x506ae0
+	int TopRow() const;                                                  // PORT (LST1): the first row that is shown, counted from 0
+	int LastTopRow() const;                                              // the same when the last page is shown
+	void ShowFromRow(int row);
 	char m_frameName[0x1c] = {};    // +0x30
 	pbwin::RECT m_rcInner;          // +0x4c
 	ItemProc m_callback = nullptr;  // +0x5c
@@ -358,6 +374,11 @@ public:
 	int m_nHot = -1;                // +0x84
 	int m_pressed = -1;             // +0x88
 	Surface m_frame;                // +0x8c
+	Surface m_disc;                 // PORT (UIX1): the disc's frame, where M_FRAME is a longer one made of M_PIECES
+	ShownPictures m_pieces, m_arrowPieces[4];   // (the arrows: up, up pressed, down, down pressed)
+	Surface m_arrowDisc[4];
+	int m_barW = 0x17, m_barH = 0x17;           // PORT (UIX1): the scroll bar's width, its arrows' height (the original's constants)
+	int m_wideRow = 0, m_wideEm = 0;            // PORT (UIX1): wideframes::NameItem: a row's height, its letters
 	Surface m_up[2], m_down[2];     // +0x94, +0xa4
 	pbwin::HFONT m_font = nullptr;  // +0xb4
 	uint32_t m_color = 0;           // +0xb8
@@ -428,6 +449,8 @@ public:
 	char m_helpFile[0x1c] = {};     // +0x6c
 	Surface m_surf88;               // +0x88 the background picture (16 bit)
 	Surface m_surf90;               // +0x90 the back surface it draws into
+	Surface m_disc;                 // PORT (UIX1): the disc's background, where m_surf88 is a larger one of the wide view, made of M_PIECES
+	ShownPictures m_pieces;
 	bool m_f98 = true;              // +0x98 first visit (quick help)
 	bool m_f99 = false;             // +0x99 entered
 	int m_f9c = 0;                  // +0x9c hover object id (0 = none)
@@ -455,6 +478,7 @@ public:
 	virtual bool OnEscape() { return false; }                            // PORT (PUN1): true = the box takes Esc itself
 	void Resize(pbwin::RECT r);                                          // 0x4f42f0
 	void CenterOnMain();                                                 // 0x4f43b0
+	virtual void Wider(CScreen &) {}                                     // PORT (UIX1): the wide view's own background, before the box takes its size from it
 	virtual void Shown(ShownPictures &o) const;                          // PORT (HDG1): in the box's own pixels
 	int m_screenId;                 // +0x04
 	pbwin::HWND m_hWnd = nullptr;   // +0x08
@@ -463,6 +487,14 @@ public:
 	bool f11 = true;                // +0x11 update the main window when destroyed
 	Surface m14;                    // +0x14 own back surface
 };
+
+// PORT (LST2, docs/PORT_TOUCH.md 12): a phone's Back key over a box: the button that changes nothing, as if it were pressed: Cancel, No, Stay, OK
+// where there is no other, Continue of a solved puzzle. BackKey: false: there is no box (or the drop menu, which Esc closes)
+class CButton;
+CButton *BackButton(const CScrDialog &d);
+extern int g_backPlant;                                          // tests: 1: it takes the box's first button
+bool BackKey();
+void PressBack(const CScrDialog &d);
 
 // CMessageDialog (vtable 0x58c22c): a framework message box: the text (LANGENU id or a string) wrapped by TextLayout into a
 // frame of four bitmaps (dia_top / dia_lft / dia_rt / dia_btm), the buttons of the type laid out on the bottom edge.
@@ -483,6 +515,14 @@ public:
 	bool m_leftAlign = false;
 	Surface m_left, m_right, m_top, m_bottom;
 	unsigned m_rows = 1;
+	// PORT (UIX1, docs/PORT_SIZES.md): the wide view's box: the same frame 1.5 times as large, put together to one picture
+	static constexpr double kWideZoom = 1.5;
+	static constexpr int kWideW = 723, kWideTop = 34, kWideSide = 18, kWideFoot = 94, kWideMost = 540, kWideEm = 22;   // (540: the heading of a puzzle on the beam above stays to be read)
+	bool WideFrame(int inner);                                           // INNER: the height of the field between the upper rail and the wood with the buttons
+	void WideButtons(const std::vector<unsigned> &ids, unsigned focus);
+	Surface m_wide, m_tileDisc;
+	ShownPictures m_widePieces;
+	int m_firstLine = 0, m_lineStep = 0;
 };
 
 // ---------------------------------------------------------------- M7: the help dialog (TU 112 CMediaDialog, TU 123, TU 124)
@@ -516,6 +556,8 @@ public:
 	void RecalcScrollBar();                                              // 0x508d30
 	void DrawScrollBar(pbwin::HDC dc, bool hot, bool pressed);           // 0x508e20
 	void SetThumbPos(int x, int y);                                      // 0x5092d0
+	int LastTopPixel() const;                                            // PORT (LST1): ScrolledBy at the end
+	void ShowFromPixel(int y);                                           // to a single pixel; M_POS, in pixels of the thumb, is too coarse
 	Surface m_text;                 // +0x30 the rendered topic
 	bool m_hasTitle = false;        // +0x40 (the title handle)
 	std::unique_ptr<help::Title> m_title;   // PORT: the reader in place of the MediaView title / view
@@ -536,9 +578,19 @@ public:
 	float m_scale = 0;              // +0x110
 	int m_nHot = -1, m_pressed = -1;   // +0x114, +0x118
 	Surface m_tile;                 // +0x120 gldt458.bmp
+	// PORT (UIX1): the wide view's larger text (pb::help::Title::SetZoom), the tile ZOOM times enlarged, the scroll bar of the lists
+	void Larger(double textZoom, double tileZoom, int barW, int barH);   // before its first SetRect
+	double m_textZoom = 1;
+	Surface m_disc, m_arrowDisc[4];
+	ShownPictures m_pieces, m_arrowPieces[4];
+	int m_barW = 0x17, m_barH = 0x17;
+	int m_textLeft = 0;             // the text this far to the right (half the scroll bar's room where there is no bar)
+	int m_textTop = 0;
+	void CentreText();               // when all of it is seen at once: in the middle of the field, not of what a bar leaves
 private:
 	void Render(bool found);                                             // the second half of 0x507fe0
 	bool m_long = false;            // PORT (PUN1): ShowText
+	int m_exact = 0, m_exactAt = -1;   // PORT (LST1): the pixel shown while M_POS is still M_EXACTAT
 };
 
 // CMediaDialog (vtable 0x58c24c): a CMessageDialog without text whose content screen holds a CScrMediaView sized to the
@@ -548,9 +600,12 @@ public:
 	CMediaDialog(int screenId, const std::string &file, const std::string &topic, int type);   // 0x4f63e0
 	pbwin::HWND Create(pbwin::RECT r) override;                          // 0x4f6510 (partial row: checked on the retail pictures)
 	bool Destroy() override;                                             // 0x4f67d0
+	pbwin::LRESULT WindowProc(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // PORT (UIX1): the keys and the wheel scroll
+	bool ScrollKeys(pbwin::UINT msg, pbwin::WPARAM wp);                  // PORT (PUN1): true: it was one of them, the text has moved
 	std::string m_file, m_topic;
 	CScrMediaView *m_view = nullptr;
 protected:
+	virtual bool Scrolls() const;                                        // PORT: do they here
 	CMediaDialog(int screenId, int type) : CMessageDialog(screenId, 0u, type) {}   // PORT (PUN1): with a text of its own (Fill)
 	virtual void Fill();                                                 // the view gets its text
 };
@@ -583,6 +638,7 @@ public:
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x43b000
 	void OnEntered() override;                                           // slot 6 = 0x405340 FirstVisitHelp (NOT CScreen's)
 	void SelectType(int id);                                             // 0x43a980 (equivalent row)
+	void WideEnter();                                                    // PORT (UIX4)
 	void PlaySelected();                                                 // 0x43b040
 	CListBox *m_pList = nullptr;     // +0xa8 (0xa5)
 	CText *m_pTitle1 = nullptr;      // +0xac (0xa8)
@@ -623,6 +679,7 @@ struct ScreenFramework {
 	Surface back;                                                // g_005d4140 (shares the pixels of the app's back surface)
 	pbwin::HWND mainWnd = nullptr;                               // g_005d40fc
 	int current = -1;                                            // g_005b279c
+	bool opening = false;                                        // PORT (UIX4): a screen or box gives its first object the focus just now
 	ScreenFactory factory = nullptr;                             // g_005d413c
 	pbwin::LPARAM lastMove = -1;                                 // g_005d41d0 (PORT: starts at a value no move has)
 	pbwin::HCURSOR arrow = nullptr, wait = nullptr, ibeam = nullptr;   // g_005d41b0, g_005d41c8, g_005d42a0
@@ -718,6 +775,11 @@ public:
 	bool OpenSelectedPlayer();                                           // 0x41c520
 	void DeletePlayer();                                                 // the 0x806a case of HandleMsg 0x41c700
 	void Cmd103_Gallery();                                               // 0x41c3b0
+	// PORT (UIX1, docs/PORT_SIZES.md): the wide view's larger places: the box to its lower end, name and list in rows of 44, PLAY large; the five wood
+	// buttons are the housing's (pb/housing.h), the game's own ones stand small under its covers and do the work
+	void WideEnter();
+	void WideFonts();                                                    // one letter size for the name and the list: what the longest of them allows
+	pbwin::HFONT m_nameFont = nullptr;
 	void Cmd106_Load();                                                  // 0x41c3e0
 	void Cmd102_Tutorial();                                              // 0x41c4d0
 	void Cmd104_PuzzlesOnly();                                           // 0x41c500

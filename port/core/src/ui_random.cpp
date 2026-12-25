@@ -5,6 +5,7 @@
 // CScreen default there: the exe's vtable 0x5863f8 slot 6 is 0x405340) and the commands 0x96 / 0xa9 (0x414ef0, 0x414f40).
 #include "pb/ui.h"
 #include "pb/os_files.h"
+#include "pb/wide_frames.h"
 
 #include <cstdio>
 #include <cstring>
@@ -190,6 +191,7 @@ bool CRandomScreen::Enter(HWND h, Surface *back)   // 0x43a260
 			w->SetText(w->GetCaption());
 		}
 	}
+	if (g_wideScreens) WideEnter();
 	SelectType(g.lastType);
 	CScreenObject *sel = f.Obj((unsigned)g.lastType);
 	if (sel && sel->Type() == 1) static_cast<CButton *>(sel)->SetHover(true);
@@ -199,11 +201,29 @@ bool CRandomScreen::Enter(HWND h, Surface *back)   // 0x43a260
 	CScreenObject *play = f.Obj(0xa9);
 	if (play && play->Type() == 1) {   // MoveText(0, 1)
 		CButton *b = static_cast<CButton *>(play);
-		b->txt.y += 1;
+		if (!g_wideScreens) b->txt.y += 1;
 		if (b->m_bShown) b->Invalidate();
 	}
 	m_busy = false;
 	return true;
+}
+
+// PORT (UIX4, docs/PORT_SIZES.md): the wide view's larger letters, scroll bar and Play; the rows are as high as they were (48)
+namespace {
+constexpr int kRowEm = 20;
+}
+void CRandomScreen::WideEnter()
+{
+	RandomGlobals &g = RandomG();
+	if (g.font) DeleteObject(g.font);
+	g.font = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -kRowEm);
+	CListBox &l = *m_pList;
+	const int was = l.m_barW;
+	if (wideframes::LargerList(l, l.m_rc.bottom - l.m_rc.top, wideframes::kListBar, wideframes::kListArrow)) l.m_rcInner.right = std::min<int>(l.m_rcInner.right, l.m_rc.right - l.m_barW - (was < l.m_barW ? 4 : 0));
+	if (auto *b = dynamic_cast<CButton *>(FW().Obj(0xa9))) {
+		const int w = wideframes::ButtonWidth(*b, 200), x = (int)(b->m_rc.left + b->m_rc.right) / 2;
+		wideframes::LargerButton(*b, RECT{x - w / 2, 532, x - w / 2 + w, 532 + wideframes::kButtonH});
+	}
 }
 
 bool CRandomScreen::Leave(int next)   // 0x43a850
@@ -246,8 +266,7 @@ void CRandomScreen::SelectType(int id)   // 0x43a980 (equivalent row)
 	ScreenFramework &f = FW();
 	RandomGlobals &g = RandomG();
 	std::string s0 = LangString((uint32_t)id);
-	m_pTitle1->SetText(s0);
-	m_pTitle2->SetText(s0);
+	wideframes::TypeLabel(m_pTitle1, m_pTitle2, s0, RECT{4, 0xe3, 0x68, 0xfa});
 	SetFocusObject(m_pList->m_nId);
 	m_pList->Clear();
 	g.lastType = id;
@@ -346,7 +365,7 @@ int ListItemCallback(CListBox *c, int mode, CListBox::ItemMap::iterator it, int 
 			RECT hl = *c->GetRect();
 			hl.top = y;
 			hl.bottom = it->second.h + y;
-			hl.right -= 0x17;
+			hl.right -= g_wideScreens ? c->m_barW : 0x17;
 			dib->FillRect(&hl, 0x82475);
 			unsigned n = d->key;
 			dib->BitBlt(r.left, y + 5, 0x2e, 0x28, &g.pictures, (int)(n % 100) * 0x2e - 0x2e, (int)(n % 10000 / 100) * 0x28 - 0x28,
@@ -357,7 +376,7 @@ int ListItemCallback(CListBox *c, int mode, CListBox::ItemMap::iterator it, int 
 		if (c->m_nHot == (int)it->first) {
 			RECT hl = *c->GetRect();
 			hl.top = y;
-			hl.right -= 0x17;
+			hl.right -= g_wideScreens ? c->m_barW : 0x17;
 			hl.bottom = it->second.h + y;
 			dib->Bevel(&hl, true);
 			InflateRect(&hl, -1, -1);
@@ -373,7 +392,8 @@ int ListItemCallback(CListBox *c, int mode, CListBox::ItemMap::iterator it, int 
 		}
 		uint32_t oldCol = SetTextColor(dc, col);
 		SetTextAlign(dc, 0);
-		TextOutA(dc, r.left + 0x38, y + 0xf, d->name.data(), (int)d->name.size());
+		if (g_wideScreens) wideframes::RowText(dc, d->name, r.left + 0x38, y + 25, c->m_rc.right - c->m_barW - 6 - (r.left + 0x38), kRowEm);
+		else TextOutA(dc, r.left + 0x38, y + 0xf, d->name.data(), (int)d->name.size());
 		SetTextColor(dc, oldCol);
 		SetBkMode(dc, oldMode);
 		SelectObject(dc, old);

@@ -1,5 +1,6 @@
 // surface_gdi.cpp -- software replacement of the GDI calls of the surface code (see pb/surface_gdi.h for the rules).
 #include "pb/surface_gdi.h"
+#include "pb/text_notes.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -154,6 +155,8 @@ bool BitBlt(Surface &dst, int x, int y, int w, int h, const Surface *src, int sx
 			WritePixel(dst, xx, yy, Rop3(code, pat, s, d) & fmask);
 		}
 	}
+	if (code == 0xcc) textnotes::Copied(dst, x0, y0, x1 - x0, y1 - y0, *src, x0 - x + sx, y0 - y + sy, false);
+	else if (code == 0x00 || code == 0xff || code == 0xf0) textnotes::Wiped(dst, Rect{x0, y0, x1, y1});
 	return true;
 }
 
@@ -202,6 +205,7 @@ bool FillRect(Surface &dst, const Rect &r, ColorRef c)
 	for (int y = y0; y < y1; y++)
 		for (int x = x0; x < x1; x++)
 			WritePixel(dst, x, y, dither ? BrushPixel(dst, x, y, c, false) : v);
+	textnotes::Wiped(dst, Rect{x0, y0, x1, y1});
 	return true;
 }
 

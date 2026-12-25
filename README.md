@@ -17,9 +17,10 @@ buttons. `README.txt` in the zip has the details.
 **Android (8 or later, 64-bit ARM).** Copy an image of your disc to the phone, install the APK, start the app and choose the image. It copies about 540 MB
 once; after that you no longer need the image. The app goes on the internet only when you paste a URL yourself.
 
-**Fingers, in the wide view.** Two fingers enlarge a puzzle's picture up to three times and move it; a tap with two fingers shows all of it again (with a mouse: Ctrl and the wheel).
-The large magnifier button shows the place under your finger enlarged, in every puzzle. The Rotate button also turns the piece that has just snapped back, and a second finger can
-press it while the first one carries a piece.
+**Fingers, in the wide view.** Two fingers enlarge a puzzle's picture up to three times; then one finger slides it, and a tap with two fingers shows all of it again (with a
+mouse: Ctrl and the wheel). Lists and long texts are swiped. The magnifier button shows the place under your finger enlarged, in the puzzles where that helps. The Rotate button also
+turns the piece that has just snapped back, and a second finger can press it while the first one carries a piece. On Android the Back key closes the box in front. Names under
+the round buttons: Menu, *Button Labels*.
 
 **Sharper pictures (new, for trying out).** On Android the menu's row *Process HD Textures Now* makes sharper pictures of the buttons, boxes, map and cities on the
 phone itself, from your own copy of the game: *Interface Only* takes roughly half an hour, *Everything* one to two hours or more, depending on the phone. It goes on in the

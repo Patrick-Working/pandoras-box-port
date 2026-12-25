@@ -164,6 +164,7 @@ enum : UINT {
 	PB_WM_MOVIE_EVENT = 0x040D,     // DirectShow graph notification -> Movie::PollEvents 0x42e460
 	PB_WM_CONTINUE = 0x800B,        // MainWndProc -> current puzzle screen slot 16 (Continue)
 	PB_WM_QUICKHELP = 0x8065,       // open the quick help of the screen (CScreen::OnEntered 0x4fb350, F1, IdleTick)
+	PB_WM_BACK = 0x80b0,            // PORT (LST2): to a box, its harmless button (BackButton)
 	PB_WM_ENDMODAL = 0x8066,        // end the modal loop of DoModal 0x4f4460, wParam = result
 	PB_WM_PUZZLE_BUTTON = 0x8067,   // framework button cmd 14 -> puzzle slot 20 (wParam = id)
 	PB_WM_PUZZLE_TOGGLE = 0x8068,   // toggle button -> puzzle slot 21 (wParam = id, lParam = state)
@@ -587,6 +588,9 @@ int GetWindowTextLengthA(HWND h);
 void RegisterEditClass();
 // test helpers: the edit's caret visibility (blink phase) and its state
 void EditSetCaretBlink(bool blinking);             // PORT: tests freeze the caret (true = blink every 500 ms, default)
+// PORT (UIX1): the text LEFT and TOP pixels from the window's upper left corner (a field higher than its letters), and moved to the left when its end with the caret would
+// lie beyond the right edge. Never called: the text at the top, as Win32's single line
+void EditSetTextTop(HWND h, int top, int left = 1);
 
 // ---------------------------------------------------------------- capture, focus, activation, cursor
 HWND SetCapture(HWND h);

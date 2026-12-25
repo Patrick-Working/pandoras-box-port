@@ -28,6 +28,7 @@ uint32_t ContextHash(const std::string &name)
 int FontDesc::Ppem() const
 {
 	int pt = height < 0 ? -height : height;
+	if (zoom != 1) return (int)std::lround(pt * 4 / 3. * zoom);
 	return (pt * 96 * 2 + 72) / (72 * 2);   // round(pt * 4 / 3)
 }
 
@@ -463,7 +464,7 @@ HDC MeasureDC()
 
 HFONT MakeFont(const FontDesc &f)
 {
-	return CreateFontA(-f.Ppem(), 0, 0, 0, f.weight, f.italic, f.underline, f.strikeOut, f.charSet == 2 ? 0 : f.charSet,
+	return CreateFontA(-f.Ppem(), 0, 0, 0, f.weight, f.italic, f.zoom == 1 ? f.underline : 0, f.strikeOut, f.charSet == 2 ? 0 : f.charSet,
 		0, 0, 0, f.pitchFamily, f.face.c_str());
 }
 
@@ -478,6 +479,14 @@ FontMetrics MetricsOf(const FontDesc &f)
 {
 	FontMetrics m;
 	int ppem = f.Ppem();
+	if (f.zoom != 1 && Host(f.face)) {                          // (UIX1: the table ends at 24)
+		FontDesc one = f;
+		one.zoom = 1;
+		m = MetricsOf(one);
+		m.ascent = (int)std::lround(m.ascent * f.zoom);
+		m.descent = (int)std::lround(m.descent * f.zoom);
+		return m;
+	}
 	if (const HostFace *h = Host(f.face)) {
 		int k = std::min(std::max(ppem, 1), 24) - 1;
 		m.ascent = h->m[k][0];
@@ -505,7 +514,7 @@ FontMetrics MetricsOf(const FontDesc &f)
 int TextWidth(const FontDesc &f, const std::string &s)
 {
 	if (s.empty()) return 0;
-	if (IsSymbol(f)) return kBulletAdvance * (int)s.size();
+	if (IsSymbol(f)) return (int)std::lround(kBulletAdvance * f.zoom) * (int)s.size();
 	HDC dc = MeasureDC();
 	HFONT font = MakeFont(f);
 	HGDIOBJ old = SelectObject(dc, font);
@@ -518,7 +527,7 @@ int TextWidth(const FontDesc &f, const std::string &s)
 
 namespace {
 
-int Px(int32_t twips) { return twips / 15; }   // 96 dpi, truncated (547 -> 36)
+int Px(int32_t twips, double zoom) { return zoom == 1 ? twips / 15 : (int)(twips / 15. * zoom); }   // 96 dpi, truncated (547 -> 36)
 
 // The view wraps a line when a word would pass (view width - 3); centred lines use the full width (measured on the retail
 // pictures: HELP_FORMAT.md 3 found the wrap width 431..434 in a 435-pixel view, the titles fix the centring width at 435).
@@ -542,6 +551,7 @@ struct Layouter {
 		static FontDesc none;
 		return i >= 0 && (size_t)i < t.Fonts().size() ? t.Fonts()[(size_t)i] : none;
 	}
+	int Px(int32_t twips) const { return help::Px(twips, t.Zoom()); }
 	FontMetrics M(int i) {
 		auto it = mcache.find(i);
 		if (it != mcache.end()) return it->second;
@@ -677,7 +687,7 @@ struct Layouter {
 				break;
 			case Item::Object: {   // PORT14: an MVIMAGE picture (a missing one takes no room)
 				int w = 0, h = 0;
-				if (t.Bitmap(it.text, w, h)) cur.push_back(Piece{false, it.text, it.font, true, w, h});
+				if (t.Bitmap(it.text, w, h)) cur.push_back(Piece{false, it.text, it.font, true, (int)std::ceil(w * t.Zoom()), (int)std::ceil(h * t.Zoom())});
 				break;
 			}
 			default: break;
@@ -713,7 +723,7 @@ Layout LayoutTopic(const Title &t, const Topic &topic, int width)
 		int W = width - 1, nc = (int)r.colAB.size();
 		auto px = [&](int u) { return (int)((int64_t)u * W / 32767); };
 		std::vector<int> cx, cw;
-		int x = Px(r.tw2);
+		int x = Px(r.tw2, t.Zoom());
 		for (int k = 0; k < nc; k++) {
 			x += px(r.colAB[(size_t)k].first);
 			cx.push_back(x);
@@ -758,7 +768,16 @@ void PaintTopic(HDC dc, const Title &t, const Layout &l, int ox, int oy)
 				// the bullet dot (see kBulletAdvance); other Symbol characters are not used by the titles
 				int x = ox + r.x;
 				for (unsigned char c : r.text) {
-					if (c == 0xb7) {
+					if (c == 0xb7 && f.zoom != 1) {                // (UIX1: the same dot, round by rows)
+						const int n = (int)std::lround(4 * f.zoom), top = oy + ln.baseline - (int)std::lround(6 * f.zoom);
+						HBRUSH black = CreateSolidBrush(0x000000);
+						for (int k = 0; k < n; k++) {
+							const double q = k + .5 - n / 2., half = std::sqrt(std::max(0., n * n / 4. - q * q));
+							RECT a{x + (int)std::lround(n / 2. - half), top + k, x + (int)std::lround(n / 2. + half), top + k + 1};
+							FillRect(dc, &a, black);
+						}
+						DeleteObject(black);
+					} else if (c == 0xb7) {
 						int top = oy + ln.baseline - 6;
 						HBRUSH black = CreateSolidBrush(0x000000);
 						RECT a{x + 1, top, x + 3, top + 4}, b{x, top + 1, x + 4, top + 3};
@@ -766,7 +785,7 @@ void PaintTopic(HDC dc, const Title &t, const Layout &l, int ox, int oy)
 						FillRect(dc, &b, black);
 						DeleteObject(black);
 					}
-					x += kBulletAdvance;
+					x += (int)std::lround(kBulletAdvance * f.zoom);
 				}
 				continue;
 			}
@@ -774,6 +793,14 @@ void PaintTopic(HDC dc, const Title &t, const Layout &l, int ox, int oy)
 			if (!h) h = MakeFont(f);
 			HGDIOBJ prev = SelectObject(dc, h);
 			if (!old) old = prev;
+			SetTextColor(dc, f.color);
+			if (f.underline && f.zoom != 1) {                      // (UIX1: the smooth letters of the wide view have no line of their own)
+				HBRUSH b = CreateSolidBrush(f.color);
+				const int y = oy + ln.baseline + (int)std::lround(1.5 * f.zoom);
+				RECT a{ox + r.x, y, ox + r.x + TextWidth(f, r.text.substr(0, r.text.find_last_not_of(' ') + 1)), y + (int)std::lround(f.zoom * .8)};
+				FillRect(dc, &a, b);
+				DeleteObject(b);
+			}
 			TextOutA(dc, ox + r.x, oy + ln.baseline, r.text.data(), (int)r.text.size());
 		}
 	}

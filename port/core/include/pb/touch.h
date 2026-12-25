@@ -34,6 +34,7 @@
 //  * the pointer is not sent away by Finish: ParkDue says that it should be, the caller does it when the game has read the lift (Overlap may hold a
 //    piece by then, which hangs on the pointer);
 //  * a touch the system takes away puts a carried piece down where it is.
+//  * (PAN1) `slide`: the finger moves the enlarged picture; only a tap is a click, and it comes with the lift, where the finger landed;
 //  * (TCH3) `wait`: a click of the housing's own is still on its way to the game: the press comes after it, not into the midst of it;
 //  * (TCH3) Enter: a finger that landed elsewhere has come into the picture while nothing else is there: it looks and never presses (with `aim` it aims).
 #ifndef PB_TOUCH_H
@@ -55,6 +56,9 @@ struct TouchConfig {
 	std::function<bool()> aim;    // (wide) this press only points
 	std::function<bool()> scan;   // (wide) and the player sees where to, enlarged: the lift counts where the finger is then; otherwise a tap counts where it landed
 	std::function<bool()> wait;   // (wide) the press has to wait a moment
+	bool slide = false;           // (wide, PAN1) the next landing takes nothing and the picture is enlarged: a finger that moves slides it and presses nothing
+	                              // from landing to lift; the press of one that does not move comes with its lift
+	int aside = 0;                // (wide, LST1: `slide` in a list) so far sideways a finger may go and has not moved
 	std::function<bool()> open;   // (wide) the game still waits what becomes of this press: it is let go where it was, whatever ends it
 	uint32_t hold = 0;            // (wide) the press is held back so long, or until the lift: a second finger may follow (two fingers enlarge the picture)
 	uint32_t settle = 0;          // (wide) a lift that is not a tap comes at least so long after the first move the game was told: it takes the pointer to
@@ -95,7 +99,7 @@ public:
 	int64_t Finger() const { return m_finger; }              // (while Active)
 	bool Aiming() const { return m_state == State::Aim || m_state == State::Look || (m_state == State::Wait && m_cfg.aim && m_cfg.aim()); }   // no button is down
 	bool Looking() const { return m_state == State::Look; }
-	bool Unpressed() const { return Active() && (m_state == State::Wait || Aiming()); }   // the game has heard of no press yet
+	bool Unpressed() const { return Active() && (m_state == State::Wait || m_state == State::Slide || Aiming()); }   // the game has heard of no press yet
 	bool Waiting() const { return m_state == State::Wait; }
 	void Hurry(uint64_t ms);                                 // (wide) another finger lands: a lift that only settles comes now, where the game hears it
 	void Enter(int64_t finger, int x, int y, uint64_t ms);   // (wide)
@@ -104,11 +108,13 @@ public:
 	void Again() { m_late = m_state == State::Left; }        // (wide) the pointer was elsewhere for a moment: it goes back to the finger once nothing has to wait
 	int DownX() const { return m_downX; }
 	int DownY() const { return m_downY; }
+	bool Sliding() const { return m_state == State::Slide && m_far > m_cfg.slop; }   // (wide) its moves go to the picture, not to the game
+	bool Slides() const { return m_state == State::Slide; }                          // (wide) ... or will, as soon as it moves
 	bool ParkDue() const { return m_park && !Active(); }     // (wide)
 	void Parked() { m_park = false; }
 
 private:
-	enum class State { Idle, Pending, Left, Right, Aim, Look, Wait };
+	enum class State { Idle, Pending, Left, Right, Aim, Look, Wait, Slide };
 	bool Waits(uint64_t ms) const { return (m_cfg.wait && m_cfg.wait()) || (m_hold && ms - m_downMs < m_cfg.hold); }
 	void Told(uint64_t ms) { if (!m_farMs) m_farMs = ms ? ms : 1; }
 	bool Settles(uint64_t ms) const { return m_farMs && ms - m_farMs < m_cfg.settle; }

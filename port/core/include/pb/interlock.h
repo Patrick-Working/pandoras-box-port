@@ -199,6 +199,7 @@ public:
 	Pt PieceScreenPos(int i);                  // 0x510600
 	void BuildDragImage();                     // 0x5106a0 (M39: the drag image; the half extent)
 	bool PickPiece(Pt pt, bool quiet);         // 0x510950
+	bool PieceUnder(Pt pt);                    // PAN1: would PickPiece take one here
 	bool LoadPicture(const std::string &path); // CTangram::LoadPicture 0x5119b0
 
 	Surface m_art[3];                          // +0x158 background.jpg, the picture, the 150 x 150 drag image

@@ -8,6 +8,7 @@
 #include "pb/puzzle.h"
 #include "pb/os_files.h"
 #include "pb/story.h"
+#include "pb/wide_frames.h"
 
 #include <algorithm>
 #include <cctype>
@@ -147,6 +148,7 @@ bool CMainScreen::Enter(HWND h, Surface *back)   // 0x41ac20
 	if (!m_pList || !m_pEdit || !m_pCaption) return false;   // PORT: the original crashed on a missing object
 	m_pEdit->Limit(0xf);
 	m_pList->SetItemCallback(TextItemCallback, 0x10, 0x64b0f8);
+	if (g_wideScreens) WideEnter();
 	m_pList->Clear();
 	m_names.clear();
 	// FindFirstFileA("*.ply") in the current directory = the user root (PORT: pb::os)
@@ -174,6 +176,7 @@ bool CMainScreen::Enter(HWND h, Surface *back)   // 0x41ac20
 	m_pEdit->SetText(s_name);
 	m_pEdit->SetSel(0, -1);
 	AutoCompleteName(false);
+	WideFonts();
 	m_busy = false;
 	InvalidateRect(f.mainWnd, nullptr, 0);
 	UpdateWindow(f.mainWnd);
@@ -187,14 +190,83 @@ bool CMainScreen::Leave(int next)   // 0x41b650
 	if (m_pList) m_pList->Clear();
 	m_pList = nullptr;
 	m_names.clear();
+	if (m_nameFont) DeleteObject(m_nameFont);                  // (its window is gone)
+	m_nameFont = nullptr;
 	GameSettings().Set("PlayerName", s_name.substr(0, 0x18));   // strncpy(g_005ba6a0, s_005ba698, 0x18) + registry write
 	GameSettings().Save();
 	return true;
 }
 
+// ---- PORT (UIX1): the wide view's larger places (docs/PORT_SIZES.md)
+namespace {
+constexpr int kWideRow = 44, kWideRows = 6, kWideMost = wideframes::kNameMost;
+constexpr double kCap = wideframes::kCapital;
+constexpr RECT kWideList{523, 134, 724, 403};
+constexpr int kWideBar = 38, kWideArrow = 46;                 // the scroll bar's width; its arrows, so that a finger has 48
+constexpr RECT kWidePlay{529, 417, 719, 470};                 // (its plate; the picture is as high)
+} // namespace
+
+void CMainScreen::WideEnter()
+{
+	// the box in the background: the same frame and marble further down; the wood's lower scroll stays, the upper one lies under the box now
+	if (m_surf88.HasPixels() && m_surf88.Width() == 800 && m_surf88.Height() == 600) {
+		m_disc = m_surf88;                                       // (shares the pixels; M_SURF88 gets its own below)
+		m_pieces.clear();
+		auto part = [&](int down, int l, int t, int r, int b, bool flip = false) { wideframes::Piece(m_pieces, m_disc, 0, down, RECT{l, t, r, b}, flip); };
+		wideframes::Piece(m_pieces, m_disc, 0, 0, RECT{0, 0, 800, 600});
+		for (int k = 0; k < 2; k++) part(-30, k ? 730 : 508, 325, k ? 738 : 517, 357);   // (what looked out of the upper scroll beside the box)
+		part(20, 517, 106, 730, 265);                            // the name's field, the rail under it, the list's sides
+		part(151, 517, 265, 730, 396);
+		part(158, 517, 396, 730, 451);                           // the rail under the list, the field of PLAY down to its middle
+		part(144, 517, 451, 730, 468, true);                     // and back, and on again
+		part(192, 517, 468, 730, 516);
+		Surface s;
+		if (wideframes::Compose(s, 800, 600, nullptr, m_pieces)) m_surf88 = s;
+		else m_pieces.clear();
+	}
+	// the list: its marble longer, six rows
+	CListBox &l = *m_pList;
+	const bool larger = wideframes::LargerList(l, kWideList.bottom - kWideList.top, kWideBar, kWideArrow);
+	l.m_wideRow = kWideRow;
+	l.SetItemCallback(wideframes::NameItem, kWideMost, 0x64b0f8);
+	l.m_rowHeight = kWideRow;
+	l.m_rc = kWideList;
+	l.m_rcInner = RECT{531, kWideList.top + 2, kWideList.right - (larger ? kWideBar : 0x17) - 3, kWideList.top + 2 + kWideRow * kWideRows};
+	// the name: the whole field, its letters where the rows' are
+	m_pEdit->m_rc = RECT{l.m_rcInner.left - 1, 84, 722, 128};
+	MoveWindow(m_pEdit->m_hEdit, m_pEdit->m_rc.left, m_pEdit->m_rc.top, m_pEdit->m_rc.right - m_pEdit->m_rc.left, m_pEdit->m_rc.bottom - m_pEdit->m_rc.top, 0);
+	// PLAY and the line under it
+	if (CButton *b = Btn(0x65)) {
+		if (wideframes::PlateFaces(*b, kWidePlay.right - kWidePlay.left, kWidePlay.bottom - kWidePlay.top, 2.12)) {
+			b->SetRect(kWidePlay);
+			b->SetLabelFont(kWideMost);
+			b->txt = POINT{(kWidePlay.right - kWidePlay.left) / 2, (int)((kWidePlay.bottom - kWidePlay.top) / 2.0 + kWideMost * kCap / 2 + .5)};
+			b->m_pressOff = POINT{2, 2};
+			b->bmp = Surface();
+		}
+	}
+	m_pCaption->SetFont(MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -22));
+	m_pCaption->m_rc = RECT{530, 474, 718, 503};               // (the baseline is five above the lower edge)
+	// the five on the wood: the housing draws them (pb/housing.h) and presses these, which stand under its covers on plain wood
+	for (unsigned id = 0x66; id <= 0x6a; id++)
+		if (CButton *b = Btn(id)) {
+			const int x = 518 + 42 * (int)(id - 0x66);
+			b->SetRect(RECT{x, 551, x + 40, 579});
+			b->m_label.clear();
+		}
+	WideFonts();
+}
+
+void CMainScreen::WideFonts()
+{
+	if (!g_wideScreens || !m_pList || !m_pEdit || !m_pList->m_disc.HasPixels()) return;
+	wideframes::NameLetters(*m_pList, m_names, m_pEdit, m_nameFont, 1);
+}
+
 // RefreshSlots 0x41b710 (partial row, class-size tier: match/cs_rows.txt)
 void CMainScreen::RefreshSlots()
 {
+	WideFonts();
 	const unsigned ids[5] = {0x65, 0x66, 0x67, 0x68, 0x6a};
 	std::string name = TrimLeft(m_pEdit->GetText());
 	if (name.empty()) {

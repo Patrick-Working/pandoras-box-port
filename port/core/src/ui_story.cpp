@@ -3,6 +3,7 @@
 #include "pb/game_state.h"
 #include "pb/media.h"
 #include "pb/puzzle.h"
+#include "pb/wide_frames.h"
 
 #include <algorithm>
 #include <cmath>
@@ -253,6 +254,25 @@ CStoryElement::CStoryElement(int id, RECT rc, int nText, int action)   // 0x4401
 	InflateRect(&rc90, -15, -15);
 }
 
+// PORT (UIX4, docs/PORT_SIZES.md): the wide view's story in letters of 18, a size less for each line a page has too many (never under the disc's 14)
+void CStoryElement::WideFonts()
+{
+	if (!g_wideScreens || !f78) return;
+	const int room = (int)(rc90.bottom - rc90.top);
+	for (int em = wideframes::kTextEm;; em--) {
+		DeleteObject(f78);
+		DeleteObject(f7c);
+		f78 = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -em);
+		f7c = MakeFontFromStrings(0x1f, 0x26, 0x23, 0x24, -em);
+		t44.SetFonts(f78, f7c);
+		HDC dc = CreateSurfaceDC(m24);
+		t44.Wrap(dc, rc90.right - rc90.left);
+		DeleteDC(dc);
+		m_em = em;
+		if (em <= 14 || ((int)t44.Lines().size() - 1) * (t44.LineHeight() + 4) <= room) return;
+	}
+}
+
 void CStoryElement::SetStoryText(int n)   // 0x440360
 {
 	Music_Prop(0x43c070, -1, -1);   // f_0043c070 Music_StopStory (PORT: the silent facade records it)
@@ -264,6 +284,7 @@ void CStoryElement::SetStoryText(int n)   // 0x440360
 	HDC dc = CreateSurfaceDC(m24);
 	t44.Wrap(dc, rc90.right - rc90.left);
 	DeleteDC(dc);
+	WideFonts();
 	FW().log.push_back("story music " + std::to_string(f8c) + " " + std::to_string(f88));   // f_0043c000
 	if (SoundSink *s = GetSoundSink()) s->SetStory(f8c, f88);
 }
@@ -274,6 +295,7 @@ void CStoryElement::SetTextRect(const RECT &r)   // 0x440470
 	HDC dc = CreateSurfaceDC(m24);
 	t44.Wrap(dc, rc90.right - rc90.left);
 	DeleteDC(dc);
+	WideFonts();
 }
 
 bool CStoryElement::Init(int screenId, const Surface &bmp)   // 0x4404d0
@@ -328,7 +350,7 @@ bool CStoryElement::Draw(const PAINTSTRUCT &ps)   // 0x440730 (partial row; chec
 	SetBkColor(dc, 0);
 	SetBkMode(dc, TRANSPARENT);
 	HGDIOBJ old = SelectObject(dc, (HGDIOBJ)f78);
-	int x = rc90.left, y = rc90.top + 0x12;
+	int x = rc90.left, y = rc90.top + 0x12 + (m_em - 14);
 	const std::string &buf = t44.Text();
 	for (const TlLine &ln : t44.Lines()) {
 		if (ln.Len() != 1 && ln.first >= 0 && ln.first < (int)buf.size()) {
@@ -422,12 +444,18 @@ LRESULT CMissionScreen::HandleMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp, bool d
 		f.objects[0x15f].reset(dlg);   // f_004fbf00(dlg, 0x15f)
 		AddObject(0xfa);
 		if (CButton *w = Btn(0xfa)) {   // MoveTextR(0, 1): the label one pixel down
+			if (g_wideScreens) {
+				const int width = wideframes::ButtonWidth(*w, 160);
+				wideframes::LargerButton(*w, RECT{401 - width / 2, 509, 401 - width / 2 + width, 509 + wideframes::kButtonH});
+			} else
 			w->txt.y += 1;
 			if (w->m_bShown) w->Invalidate();
 		}
 		AddObject(0x15f);
 		KillTimer(h, (UINT_PTR)m_nId);
+		FW().opening = true;                                      // PORT (UIX4): (as CScreen::Enter)
 		SetFocusObject(0xfa);
+		FW().opening = false;
 		dlg->SetStoryText(lv * 10 + 0x76d);
 		InvalidateRect(h, nullptr, 0);
 	}
@@ -494,6 +522,33 @@ void CMapScreen::OnEntered()   // 0x405340 FirstVisitHelp (one body for the map,
 	}
 	g->m_mapD78[(uint32_t)m_nId] = 1;
 	g->m_bDirty = 1;
+}
+
+// PORT (UIX4, docs/PORT_SIZES.md): the wide view's map: names and legend in letters of 18, the marks and the ring a quarter larger, in the legend too
+namespace {
+constexpr double kMarks = 1.25;
+constexpr int kLegendX = 512, kLegendY[3] = {463, 488, 512};   // its texts begin; the middles of its rows
+}
+void CMapScreen::WideEnter()
+{
+	for (HFONT *f : {&m_font398, &m_font3a0}) {
+		DeleteObject(*f);
+		*f = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -wideframes::kTextEm);
+	}
+	wideframes::Enlarge(m_marker, kMarks);
+	wideframes::Enlarge(m_markerMask, kMarks);
+	if (!m_surf88.HasPixels() || m_surf88.Width() != 800 || m_surf88.Height() != 600) return;
+	m_disc = m_surf88;
+	m_pieces.clear();
+	wideframes::Piece(m_pieces, m_disc, 0, 0, RECT{0, 0, 800, 600});
+	static const RECT kMark[3] = {{478, 449, 505, 476}, {482, 479, 500, 496}, {483, 502, 500, 520}};   // the ring, the ball, the star
+	for (int k = 0; k < 3; k++) {
+		const RECT &r = kMark[k];
+		wideframes::Piece(m_pieces, m_disc, r, 492 - (int)((r.right - r.left) * kMarks / 2), kLegendY[k] - (int)((r.bottom - r.top) * kMarks / 2), RECT{475, 447, 672, 524}, kMarks);
+	}
+	Surface s;
+	if (wideframes::Compose(s, 800, 600, nullptr, m_pieces)) m_surf88 = s;
+	else m_pieces.clear();
 }
 
 bool CMapScreen::Enter(HWND h, Surface *back)   // 0x41ed00 (equivalent row)
@@ -594,6 +649,7 @@ bool CMapScreen::Enter(HWND h, Surface *back)   // 0x41ed00 (equivalent row)
 	m_marker.Load("402.bmp", media, 0, 0, 1);
 	m_marker.SetBitDepth(16);
 	m_markerMask.Load("402a.bmp", media, 0, 0, 1);
+	if (g_wideScreens) WideEnter();
 	std::vector<int> cities = LevelCities(g);
 	for (int id : cities) {   // every city of the level: its name label (0x1cc + id) and its button enabled
 		f.objects[(unsigned)(id + 0x1cc)].reset(new CCityNameObject(id + 0x1cc));
@@ -656,6 +712,14 @@ bool CMapScreen::Enter(HWND h, Surface *back)   // 0x41ed00 (equivalent row)
 			char names[5][0x1c] = {};
 			std::snprintf(names[0], sizeof names[0], "%s", m_pathDotName.c_str());
 			bt->LoadFaces(names);
+		}
+		if (g_wideScreens) {                                      // PORT (UIX4): the mark anew from the disc, larger
+			char names[5][0x1c] = {};
+			std::snprintf(names[0], sizeof names[0], "%s", sv(base + id * 100) ? m_pathDotName.c_str() : "401b.bmp");
+			bt->m_disc = bt->m_discMask = Surface();
+			for (ShownPictures &p : bt->m_pieces) p.clear();
+			bt->LoadFaces(names);
+			wideframes::LargerStrip(*bt, c.mark.x, c.mark.y, kMarks);
 		}
 		bt->SetStatusTextId(g->m_ed8 == id ? 400u : (sv(base + id * 100) ? 0x192u : 0x191u));
 	}
@@ -725,6 +789,12 @@ bool CMapScreen::Paint(const PAINTSTRUCT &ps)   // 0x422130
 	for (i = cur1 + 1; i < 7; i++)
 		m_surf90.AlphaBlend(kIcons[i].pos.x, kIcons[i].pos.y, m_iconDown[i].Width(), m_iconDown[i].Height(), &m_iconDown[i], &m_iconDownMask[i], 0, 0, -1, -1);
 	m_surf90.BitBlt(kIcons[cur1].pos.x, kIcons[cur1].pos.y, m_current.Width(), m_current.Height(), &m_current, 0, 0, kRopSrcCopy);
+	if (g_wideScreens) {
+		if (!m_nameEdge) m_nameEdge = std::make_shared<wideframes::SoftEdge>();
+		m_nameEdge->reach = wideframes::kNameReach;
+		m_nameEdge->depth = wideframes::kNameDepth;
+		m_nameEdge->Draw(m_surf90, m_font3a0, m_levelName[cur1], 0x1e, kIcons[cur1].textPos.x, kIcons[cur1].textPos.y + 5, rc);
+	}
 	HDC hdc = CreateSurfaceDC(m_surf90);
 	SetTextAlign(hdc, 0x1e);
 	SetTextColor(hdc, 0x64b0f8);
@@ -732,13 +802,21 @@ bool CMapScreen::Paint(const PAINTSTRUCT &ps)   // 0x422130
 	SetBkMode(hdc, TRANSPARENT);
 	HGDIOBJ old = SelectObject(hdc, (HGDIOBJ)m_font3a0);
 	const std::string &nm = m_levelName[cur1];
-	TextOutA(hdc, kIcons[cur1].textPos.x, kIcons[cur1].textPos.y, nm.c_str(), (int)nm.size());
+	TextOutA(hdc, kIcons[cur1].textPos.x, kIcons[cur1].textPos.y + (g_wideScreens ? 5 : 0), nm.c_str(), (int)nm.size());
 	SelectObject(hdc, (HGDIOBJ)m_font398);
 	SetTextAlign(hdc, 0x18);
 	SetTextColor(hdc, 0x103e);
+	if (g_wideScreens) {
+		const std::string *const lines[3] = {&m_line1, &m_line2, &m_line3};
+		for (int k = 0; k < 3; k++) {
+			const size_t from = std::min(lines[k]->size(), lines[k]->find_first_not_of(' '));   // (one of the disc's begins with a blank)
+			TextOutA(hdc, kLegendX, wideframes::BaseLine(kLegendY[k], wideframes::kTextEm), lines[k]->c_str() + from, (int)(lines[k]->size() - from));
+		}
+	} else {
 	TextOutA(hdc, 0x1f9, 0x1d2, m_line1.c_str(), (int)m_line1.size());
 	TextOutA(hdc, 0x1f9, 0x1eb, m_line2.c_str(), (int)m_line2.size());
 	TextOutA(hdc, 0x1f9, 0x204, m_line3.c_str(), (int)m_line3.size());
+	}
 	SelectObject(hdc, (HGDIOBJ)m_font39c);
 	TextOutA(hdc, 0xd, 0x23c, m_levelTitle.c_str(), (int)m_levelTitle.size());
 	SelectObject(hdc, old);
@@ -766,7 +844,8 @@ void CMapScreen::Shown(ShownPictures &o) const   // PORT (HDG1): as Paint 0x4221
 {
 	const GameState *g = Game();
 	if (!m_f99 || !g) return CScreen::Shown(o);
-	AddShown(o, m_surf88, 0, 0);
+	if (m_pieces.empty()) AddShown(o, m_surf88, 0, 0);
+	else wideframes::AddPieces(o, m_pieces, m_surf88, 0, 0, false);
 	const int cur = std::max(1, std::min(7, (int)g->m_nLevel)) - 1;
 	for (int i = 0; i < 7; i++) {
 		const Surface &s = i < cur ? m_iconUp[i] : i > cur ? m_iconDown[i] : m_current;
@@ -922,7 +1001,7 @@ static int g_labelRefs = 0;           // g_005bab74
 bool CCityNameObject::Init(int screenId, const Surface &bmp)   // 0x423040
 {
 	if (!CScreenObject::Init(screenId, bmp)) return false;
-	if (g_labelRefs == 0) g_labelFont = MakeFontFromStrings(0x1f, 0x22, 0x23, 0x24, -12);
+	if (g_labelRefs == 0) g_labelFont = MakeFontFromStrings(0x1f, 0x22, 0x23, 0x24, g_wideScreens ? -wideframes::kTextEm : -12);
 	g_labelRefs++;
 	m_text = LangString((uint32_t)m_nId);
 	SIZE sz{0, 0};
@@ -946,12 +1025,27 @@ bool CCityNameObject::Init(int screenId, const Surface &bmp)   // 0x423040
 	m_rcLabel = m_rc;
 	m_rcLabel.bottom += 3;
 	m_rcLabel.top += 3;
+	m_right = c.leftAlign;
+	if (g_wideScreens) {
+		// PORT (UIX4): the larger name beside its larger mark; on the mark's other side where it would cross the edge of the inserted map of Europe or of the screen
+		const bool inset = c.mark.x > 535 && c.mark.x < 746 && c.mark.y > 40 && c.mark.y < 192;
+		const int gap = std::abs(c.label.x - c.mark.x) + 2, right = inset ? 740 : c.mark.x < 535 && c.mark.y < 200 ? 530 : 794, left = inset ? 542 : 6;
+		if (m_right && c.mark.x + gap + sz.cx > right) m_right = false;
+		if (!m_right && c.mark.x - gap - sz.cx < left) m_right = true;
+		// as the disc has it beside, over or under its mark; Dublin a little higher and Amsterdam in the middle of its mark: the two stand side by side
+		m_rc.bottom = m_nId == 0x1cc + 1 ? c.mark.y + 6 : c.label.y + (m_nId == 0x1cc + 8 ? -2 : 2);
+		m_rc.top = m_rc.bottom - sz.cy;
+		m_rc.left = m_right ? c.mark.x + gap : c.mark.x - gap - sz.cx;
+		m_rc.right = m_rc.left + sz.cx;
+		m_rcLabel = RECT{m_rc.left - 2, m_rc.bottom - 18, m_rc.right + 2, m_rc.bottom + 6};
+	}
+	const int wide = m_rcLabel.right - m_rcLabel.left, small = g_wideScreens ? wide * 2 / 3 : wide;   // (the soft plate: made as large as the disc's, then enlarged)
 	Directory *media = FW().ScreensDir();
 	Surface mid, top, bot, left, right;
 	left.Load("420l.bmp", media, 0, 0, 1);
-	m_back.Create(m_rcLabel.right - m_rcLabel.left, left.Height(), 16);
+	m_back.Create(wide, g_wideScreens ? (int)(m_rcLabel.bottom - m_rcLabel.top) : left.Height(), 16);
 	m_back.Clear(0xa2bdd5);
-	m_mask.Create(m_rcLabel.right - m_rcLabel.left, left.Height(), 8);
+	m_mask.Create(small, left.Height(), 8);
 	m_mask.SetGrayPalette();
 	mid.Load("420m.bmp", media, 0, 0, 1);
 	top.Load("420t.bmp", media, 0, 0, 1);
@@ -972,6 +1066,7 @@ bool CCityNameObject::Init(int screenId, const Surface &bmp)   // 0x423040
 	}
 	m_mask.BitBlt(0, 0, left.Width(), left.Height(), &left, 0, 0, kRopSrcCopy);
 	m_mask.BitBlt((int)mw - right.Width(), 0, right.Width(), right.Height(), &right, 0, 0, kRopSrcCopy);
+	if (g_wideScreens) wideframes::Enlarge(m_mask, wide, (int)(m_rcLabel.bottom - m_rcLabel.top));
 	InvalidateRect(ScreenHwnd(m_nScreenId), &m_rcLabel, 0);
 	return true;
 }
@@ -998,7 +1093,7 @@ bool CCityNameObject::Draw(const PAINTSTRUCT &)   // 0x4236c0
 	m24.AlphaBlend(m_rcLabel.left, m_rcLabel.top, m_rcLabel.right - m_rcLabel.left, m_rcLabel.bottom - m_rcLabel.top, &m_back, &m_mask, 0, 0, -1, -1);
 	HDC dc = CreateSurfaceDC(m24);
 	int x = 0, y = 0;
-	if (!CitySpotOf(m_nId - 0x1cc).leftAlign) {
+	if (!m_right) {
 		SetTextAlign(dc, 0x1a);
 		x = m_rc.right;
 		y = m_rc.bottom;

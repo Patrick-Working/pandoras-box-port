@@ -15,6 +15,7 @@
 #include "pb/puzzle.h"
 #include "pb/strings.h"
 #include "pb/surface_gdi.h"
+#include "pb/text_notes.h"
 
 #include <algorithm>
 
@@ -53,6 +54,7 @@ public:
 			const int x0 = std::max(0, (int)r.left), y0 = std::max(0, (int)r.top), x1 = std::min(scr.Width(), (int)r.right), y1 = std::min(scr.Height(), (int)r.bottom);
 			if (scr.HasPixels() && x1 > x0 && y1 > y0) {
 				u.left = x0; u.top = y0; u.w = x1 - x0; u.h = y1 - y0;
+				u.notes = textnotes::Cut(scr, Rect{x0, y0, x1, y1});
 				for (int y = y0; y < y1; y++)
 					for (int x = x0; x < x1; x++) u.px.push_back((uint16_t)(scr.RawPixel((uint32_t)x, y) & 0x7fff));
 			}

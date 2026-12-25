@@ -21,7 +21,7 @@ void SetHints()
 	SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");   // the close button is WM_SYSCOMMAND SC_CLOSE, once
 }
 
-Backend::Backend(const Options &o) : m_opt(o), m_touch(pb::PbwinPointerSink(), o.touch)
+Backend::Backend(const Options &o) : m_opt(o), m_touch(m_seen, o.touch)
 {
 	m_wakeEvent = SDL_RegisterEvents(1);
 }
@@ -99,11 +99,7 @@ bool Backend::ToFrame(double wx, double wy, int *fx, int *fy) const
 {
 	double px = m_winW > 0 ? wx * m_pixW / m_winW : wx;
 	double py = m_winH > 0 ? wy * m_pixH / m_winH : wy;
-	if (m_zoom > 1) {                                          // (what is not seen cannot be reached)
-		px = std::min(std::max(px, (double)m_view.x), m_view.x + m_view.w - 1.0);
-		py = std::min(std::max(py, (double)m_view.y), m_view.y + m_view.h - 1.0);
-	}
-	return pb::WindowToFrame(WidePlant == 40 ? m_view : CurrentViewport(), m_frameW, m_frameH, px, py, fx, fy, true);
+	return pb::WindowToFrame(LookAt(px, py), m_frameW, m_frameH, px, py, fx, fy, true);
 }
 
 // ---------------------------------------------------------------- keys
@@ -222,7 +218,11 @@ void Backend::HandleEvent(const SDL_Event &e)
 	switch (e.type) {
 	case SDL_EVENT_MOUSE_MOTION:
 		if (e.motion.which == SDL_TOUCH_MOUSEID) return;
-		ToFrame(e.motion.x, e.motion.y, &fx, &fy);
+		if (m_zoom > 1) {                                       // (PAN1)
+			pb::WindowToFrame(m_view, m_frameW, m_frameH, e.motion.x * m_pixW / (double)m_winW, e.motion.y * m_pixH / (double)m_winH, &fx, &fy, true);
+			SeenAt(&fx, &fy, true);
+			if (!pb::housing::PieceInHand() && !pb::housing::DragLift()) ToFrame(e.motion.x, e.motion.y, &fx, &fy);
+		} else ToFrame(e.motion.x, e.motion.y, &fx, &fy);
 		if (m_wide && !m_wide->game) WideAim(&fx, &fy, false);
 		pbwin::InputMouseMove(fx, fy);
 		return;
@@ -233,6 +233,7 @@ void Backend::HandleEvent(const SDL_Event &e)
 		if (b < 0) return;
 		ToFrame(e.button.x, e.button.y, &fx, &fy);
 		if (m_wide && b == 0) WideAim(&fx, &fy, true);
+		if (m_wide && pb::zones::g_plant == pb::zones::kMouseToo && b == 0 && e.button.down && WideZone(e.button.x * m_pixW / (double)m_winW, e.button.y * m_pixH / (double)m_winH, -7)) { fx = (int)m_wide->zoneTo.x; fy = (int)m_wide->zoneTo.y; }
 		pbwin::InputMouseButton(b, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN, fx, fy);
 		return;
 	}
@@ -257,18 +258,28 @@ void Backend::HandleEvent(const SDL_Event &e)
 	case SDL_EVENT_FINGER_MOTION:
 	case SDL_EVENT_FINGER_UP:
 	case SDL_EVENT_FINGER_CANCELED: {
-		ToFrame((double)e.tfinger.x * m_winW, (double)e.tfinger.y * m_winH, &fx, &fy);
+		if (m_wide) {                                           // (PAN1: for the rules as if nothing were enlarged, SeenSink)
+			const double px = (double)e.tfinger.x * m_pixW, py = (double)e.tfinger.y * m_pixH;
+			pb::WindowToFrame(m_view, m_frameW, m_frameH, px, py, &fx, &fy, true);
+			m_wide->inField = m_zoom > 1 && px >= FieldSeen().x && px < FieldSeen().x + FieldSeen().w;
+		} else ToFrame((double)e.tfinger.x * m_winW, (double)e.tfinger.y * m_winH, &fx, &fy);
+		auto aim = [&] { SeenAt(&fx, &fy, false); const int x = fx, y = fy; WideAim(&fx, &fy, true); const bool to = x != fx || y != fy; UnseenAt(&fx, &fy); return to; };
 		uint64_t now = NowMs();
 		int64_t id = (int64_t)e.tfinger.fingerID;
-		if (m_wide) {                                           // (a press that began elsewhere is not drawn to an arrow)
+		if (m_wide && WideSwipe(e, fx, fy)) return;               // (LST1)
+		if (m_wide && WideZoned((double)e.tfinger.x * m_winW, (double)e.tfinger.y * m_winH, id, e.type == SDL_EVENT_FINGER_DOWN, &fx, &fy)) {   // (ZON1)
+			m_wide->arrowPress = false;
+		} else if (m_wide) {                                    // (a press that began elsewhere is not drawn to an arrow)
 			if (e.type == SDL_EVENT_FINGER_DOWN) {
-				const int x = fx, y = fy;
-				WideAim(&fx, &fy, true);
-				m_wide->arrowPress = x != fx || y != fy;
-			} else if (m_wide->arrowPress) WideAim(&fx, &fy, true);
+				m_wide->arrowPress = aim();
+				if (!m_wide->arrowPress) WideSlide(e.tfinger.x * m_pixW, e.tfinger.y * m_pixH, true);
+			} else if (m_wide->arrowPress) aim();
 		}
 		if (e.type == SDL_EVENT_FINGER_DOWN) m_touch.Down(id, fx, fy, now);
-		else if (e.type == SDL_EVENT_FINGER_MOTION) m_touch.Move(id, fx, fy, now);
+		else if (e.type == SDL_EVENT_FINGER_MOTION) {
+			m_touch.Move(id, fx, fy, now);
+			if (m_wide && m_touch.Finger() == id && m_touch.Sliding()) WideSlide(e.tfinger.x * m_pixW, e.tfinger.y * m_pixH, false);   // (PAN1)
+		}
 		else if (e.type == SDL_EVENT_FINGER_UP) m_touch.Up(id, fx, fy, now);
 		else m_touch.Cancel(id, now);
 		return;
@@ -289,6 +300,7 @@ void Backend::HandleEvent(const SDL_Event &e)
 		int side = 0;
 		bool ext = false;
 		unsigned vk;
+		if (e.key.scancode == SDL_SCANCODE_AC_BACK && m_opt.androidBackIsEscape && m_wide && WideBack(e.key.down, e.key.repeat)) return;   // (LST2)
 		if (e.key.scancode == SDL_SCANCODE_AC_BACK) vk = m_opt.androidBackIsEscape ? (unsigned)pbwin::VK_ESCAPE : 0u;
 		else vk = VirtualKey(e.key.scancode, (int)SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, false), &side, &ext);
 		if (vk) pbwin::InputKey(vk, side, e.key.down, e.key.repeat, 0, ext);
@@ -415,31 +427,34 @@ bool Backend::Upload(const pb::Surface &screen, const pb::Rect &dirty)
 	pb::Rect want = dirty;
 	if (fw != m_frameW || fh != m_frameH) SetGeometry(m_winW, m_winH, m_pixW, m_pixH);
 	if (!m_texture) {
-		m_texture = SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_XRGB1555, SDL_TEXTUREACCESS_STREAMING, fw, fh);
+		m_texture = NewTexture(m_renderer, SDL_PIXELFORMAT_XRGB1555, SDL_TEXTUREACCESS_STREAMING, fw, fh);
 		if (!m_texture) return false;
 		SDL_SetTextureBlendMode(m_texture, SDL_BLENDMODE_NONE);
 		want = pb::Rect{0, 0, fw, fh};   // a new texture holds nothing yet
+		if (m_wide) std::fill(m_wide->inTexture.begin(), m_wide->inTexture.end(), (uint16_t)0xffff);
 	}
 	pb::Rect d = pb::RectIntersect(want, pb::Rect{0, 0, fw, fh});
 	if (!pb::RectEmpty(d)) {
 		SDL_Rect r{d.left, d.top, d.right - d.left, d.bottom - d.top};
 		const uint8_t *row0 = screen.Lock();
 		int pitch = screen.Pitch();
-		if (pitch > 0) {
-			SDL_UpdateTexture(m_texture, &r, row0 + (size_t)d.top * pitch + (size_t)d.left * 2, pitch);
+		if (WideSends() && screen.Depth() == 16) {              // (LST2: once a picture is enough, and without the texts: WideText)
+		} else if (pitch > 0) {
+			PutTexture(m_texture, &r, row0 + (size_t)d.top * pitch + (size_t)d.left * 2, pitch);
 		} else {   // bottom-up rows: copy them into order
 			std::vector<uint8_t> tmp((size_t)r.w * 2 * r.h);
 			for (int y = 0; y < r.h; y++)
 				std::copy_n(row0 + (ptrdiff_t)(d.top + y) * pitch + d.left * 2, (size_t)r.w * 2, tmp.data() + (size_t)y * r.w * 2);
-			SDL_UpdateTexture(m_texture, &r, tmp.data(), r.w * 2);
+			PutTexture(m_texture, &r, tmp.data(), r.w * 2);
 		}
 	}
 	if (m_wide) {
 		if (!pb::RectEmpty(d) && screen.Depth() == 16)            // (HDU1)
-			WideShown(SDL_Rect{d.left, d.top, d.right - d.left, d.bottom - d.top}, reinterpret_cast<const uint16_t *>(screen.Lock() + (ptrdiff_t)d.top * screen.Pitch() + d.left * 2), screen.Pitch() / 2);
+			WideShown(SDL_Rect{d.left, d.top, d.right - d.left, d.bottom - d.top}, reinterpret_cast<const uint16_t *>(screen.Lock() + (ptrdiff_t)d.top * screen.Pitch() + d.left * 2), screen.Pitch() / 2, !WideSends());
 		WideHideMenu();
 		WideCovers(screen, d, false);
 		WideSeeArrows(screen);
+		WideCarry(screen);
 	}
 	return true;
 }
@@ -476,18 +491,24 @@ void Backend::Redraw()
 {
 	if (!m_renderer || !m_texture) return;
 	m_redraws++;
-	if (m_wide) m_wide->zoomDraw = false;
+	if (m_wide) { m_wide->zoomDraw = false; WideText(); }
 	SDL_SetRenderDrawColor(m_renderer, 0, 0, 0, 255);
 	SDL_RenderClear(m_renderer);
-	const pb::Viewport &look = CurrentViewport();
-	bool nearest = look.integer || !m_opt.smoothWhenNotInteger;
-	SDL_SetTextureScaleMode(m_texture, nearest ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
-	SDL_FRect dst{(float)look.x, (float)look.y, (float)look.w, (float)look.h};
-	if (m_wide) WideClip(true);
-	SDL_RenderTexture(m_renderer, m_texture, nullptr, &dst);
-	if (m_wide) { WideSharp(); WideClip(false); }
+	bool nearest = m_view.integer || !m_opt.smoothWhenNotInteger;
+	for (bool field : {false, true}) {                         // (PAN1: the whole picture, then over it its field, enlarged)
+		if (field && m_zoom <= 1) break;
+		const pb::Viewport &look = field ? m_zoomed : m_view;
+		SDL_SetTextureScaleMode(m_texture, nearest && !field ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+		const SDL_FRect dst{(float)look.x, (float)look.y, (float)look.w, (float)look.h};
+		if (field) WideClip(true);
+		SDL_RenderTexture(m_renderer, m_texture, nullptr, &dst);
+		if (m_wide) { WideSharp(field); WideLetters(nullptr, field); }
+		if (field) WideClip(false);
+	}
 	if (m_movieW) DrawMovie(nearest);
 	if (m_wide) WideDraw();
+	pb::cost::now.pictures++;
+	pb::cost::Span took(pb::cost::now.window);
 	SDL_RenderPresent(m_renderer);
 }
 
@@ -503,7 +524,7 @@ void Backend::ShowMovie(const std::vector<uint32_t> &xrgb, int w, int h, const p
 	m_movieW = w;
 	m_movieH = h;
 	m_moviePlace = place;
-	if (m_movieTexture) SDL_UpdateTexture(m_movieTexture, nullptr, m_movie.data(), w * 4);
+	if (m_movieTexture) PutTexture(m_movieTexture, nullptr, m_movie.data(), w * 4);
 	Redraw();
 }
 
@@ -520,10 +541,10 @@ void Backend::HideMovie()
 void Backend::DrawMovie(bool nearest)
 {
 	if (!m_movieTexture) {
-		m_movieTexture = SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, m_movieW, m_movieH);
+		m_movieTexture = NewTexture(m_renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, m_movieW, m_movieH);
 		if (!m_movieTexture) return;
 		SDL_SetTextureBlendMode(m_movieTexture, SDL_BLENDMODE_NONE);
-		SDL_UpdateTexture(m_movieTexture, nullptr, m_movie.data(), m_movieW * 4);
+		PutTexture(m_movieTexture, nullptr, m_movie.data(), m_movieW * 4);
 	}
 	auto toOutput = [this](const pb::Rect &r) {
 		const float kx = (float)m_view.w / (float)m_frameW, ky = (float)m_view.h / (float)m_frameH;
@@ -540,6 +561,7 @@ void Backend::DrawMovie(bool nearest)
 		if (pb::RectEmpty(r) || pb::RectEmpty(pb::RectIntersect(r, p))) continue;
 		SDL_FRect from{(float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top)}, to = toOutput(r);
 		SDL_RenderTexture(m_renderer, m_texture, &from, &to);
+		if (m_wide) WideLetters(&r);
 	}
 }
 
@@ -602,10 +624,12 @@ void Backend::WarpMouse(int x, int y)
 {
 	if (!m_window) return;
 	double wx, wy;
-	pb::FrameToWindow(CurrentViewport(), m_frameW, m_frameH, x, y, &wx, &wy);
-	if (m_zoom > 1) {
-		wx = std::min(std::max(wx, (double)m_view.x), m_view.x + m_view.w - 1.0);
-		wy = std::min(std::max(wy, (double)m_view.y), m_view.y + m_view.h - 1.0);
+	const pb::Viewport &v = LookOf(x, y);
+	pb::FrameToWindow(v, m_frameW, m_frameH, x, y, &wx, &wy);
+	if (&v == &m_zoomed) {                                     // (what is not seen: the nearest place that is)
+		const SDL_Rect f = FieldSeen();
+		wx = std::min(std::max(wx, (double)f.x), f.x + f.w - 1.0);
+		wy = std::min(std::max(wy, (double)f.y), f.y + f.h - 1.0);
 	}
 	if (m_pixW > 0) wx = wx * m_winW / m_pixW;
 	if (m_pixH > 0) wy = wy * m_winH / m_pixH;

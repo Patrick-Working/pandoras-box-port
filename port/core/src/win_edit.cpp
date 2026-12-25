@@ -36,6 +36,10 @@ struct Edit {
 	HFONT font = nullptr;
 	bool focused = false;
 	bool caretOn = true;
+	int top = -1;                   // PORT (UIX1): EditSetTextTop
+	int left = kLeftMargin;
+	int shift = 0;                  // how far the text is moved to the left for the caret (only with TOP)
+	int Top() const { return std::max(0, top); }
 };
 
 Edit *E(HWND h)
@@ -53,7 +57,7 @@ int TextX(HDC dc, Edit *e, int upto)
 {
 	SIZE sz;
 	GetTextExtentPoint32A(dc, e->text.data(), upto, &sz);
-	return kLeftMargin + sz.cx;
+	return e->left + sz.cx - e->shift;
 }
 
 void Paint(HWND h, Edit *e)
@@ -73,20 +77,25 @@ void Paint(HWND h, Edit *e)
 	FillRect(dc, &rc, br);
 	HGDIOBJ old = e->font ? SelectObject(dc, (HGDIOBJ)e->font) : nullptr;
 	SetTextAlign(dc, TA_TOP | TA_LEFT);
-	SetBkMode(dc, OPAQUE);
+	SetBkMode(dc, e->top >= 0 ? TRANSPARENT : OPAQUE);          // (the brush's and the text's ground are not quite the same colour in 16 bits)
 	int n = (int)e->text.size();
 	int a = std::min(e->selStart, e->selEnd), b = std::max(e->selStart, e->selEnd);
 	if (!e->focused) a = b = 0;   // Win32: the selection is hidden while the control has no focus (no ES_NOHIDESEL)
+	e->shift = 0;
+	if (e->top >= 0) e->shift = std::max(0, TextX(dc, e, e->selEnd) + 3 - (int)rc.right);
+	const int top = e->Top(), left = e->left - e->shift;
 	COLORREF fg = GetTextColor(dc), bg = GetBkColor(dc);
-	if (a > 0) TextOutA(dc, kLeftMargin, 0, e->text.data(), a);
+	if (a > 0) TextOutA(dc, left, top, e->text.data(), a);
 	if (b > a) {
 		SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
 		SetBkColor(dc, GetSysColor(COLOR_HIGHLIGHT));
-		TextOutA(dc, TextX(dc, e, a), 0, e->text.data() + a, b - a);
+		SetBkMode(dc, OPAQUE);
+		TextOutA(dc, TextX(dc, e, a), top, e->text.data() + a, b - a);
 		SetTextColor(dc, fg);
 		SetBkColor(dc, bg);
+		if (e->top >= 0) SetBkMode(dc, TRANSPARENT);
 	}
-	if (n > b) TextOutA(dc, TextX(dc, e, b), 0, e->text.data() + b, n - b);
+	if (n > b) TextOutA(dc, TextX(dc, e, b), top, e->text.data() + b, n - b);
 	if (e->focused && e->caretOn) {
 		TEXTMETRICA tm;
 		GetTextMetricsA(dc, &tm);
@@ -95,14 +104,14 @@ void Paint(HWND h, Edit *e)
 		// the retail main menu, x 589-590, rows 84-103)
 		pb::Surface &s = dc->surface;
 		for (int i = 0; i < 2 * tm.tmHeight; i++) {
-			int sx = x + i / tm.tmHeight + dc->origin.x, sy = i % tm.tmHeight + dc->origin.y;
+			int sx = x + i / tm.tmHeight + dc->origin.x, sy = i % tm.tmHeight + top + dc->origin.y;
 			bool inside = sx >= 0 && sy >= 0 && sx < s.Width() && sy < s.Height();
 			if (inside && dc->clipped) inside = dc->clip.Contains(sx, sy);
 			if (!inside) continue;
 			uint32_t v = pb::gdi::ReadPixel(s, sx, sy);
 			pb::gdi::WritePixel(s, sx, sy, (~v) & 0x7FFF);
 		}
-		if (dc->screen) MarkScreenDirty(pb::Region(RECT{x + dc->origin.x, dc->origin.y, x + dc->origin.x + 2, dc->origin.y + tm.tmHeight}));
+		if (dc->screen) MarkScreenDirty(pb::Region(RECT{x + dc->origin.x, dc->origin.y + top, x + dc->origin.x + 2, dc->origin.y + top + tm.tmHeight}));
 	}
 	if (old) SelectObject(dc, old);
 	EndPaint(h, &ps);
@@ -294,6 +303,11 @@ int GetWindowTextA(HWND h, char *buf, int max)
 	if (!buf || max <= 0) return 0;
 	buf[0] = 0;
 	return (int)SendMessageA(h, WM_GETTEXT, (WPARAM)max, (LPARAM)buf);
+}
+
+void EditSetTextTop(HWND h, int top, int left)
+{
+	if (Edit *e = E(h)) { e->top = top; e->left = left; Redraw(h); }
 }
 
 int GetWindowTextLengthA(HWND h) { return (int)SendMessageA(h, WM_GETTEXTLENGTH, 0, 0); }

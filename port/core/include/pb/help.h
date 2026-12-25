@@ -27,6 +27,8 @@ struct FontDesc {               // a |FONT descriptor (44 bytes): the face and a
 	int32_t height = 0;         // points, negative
 	int32_t weight = 400;
 	uint8_t italic = 0, underline = 0, strikeOut = 0, charSet = 0, pitchFamily = 0;
+	double zoom = 1;            // PORT (UIX1): Title::SetZoom
+	uint32_t color = 0;         // PORT (UIX1): a COLORREF (the titles: all black)
 	int Ppem() const;           // round(|height| * 96 / 72): 9 pt -> 12, 14 pt -> 19
 };
 
@@ -79,13 +81,17 @@ public:
 	bool Bitmap(const std::string &arg, int &w, int &h, std::vector<uint32_t> *rgb = nullptr) const;
 	const std::vector<FontDesc> &Fonts() const { return m_fonts; }
 	bool IsOpen() const { return !m_data.empty(); }
-	void SetFonts(std::vector<FontDesc> f) { m_fonts = std::move(f); }   // PUN1: for a topic that comes from no title (ui_eula.cpp)
+	// PORT (UIX1): letters, indents, spaces and pictures of its topics ZOOM times larger (the wide view); before a topic is laid out
+	void SetZoom(double zoom) { m_zoom = zoom; for (FontDesc &f : m_fonts) f.zoom = zoom; }
+	double Zoom() const { return m_zoom; }
+	void SetFonts(std::vector<FontDesc> f) { m_fonts = std::move(f); SetZoom(m_zoom); }   // PUN1: for a topic that comes from no title (ui_eula.cpp)
 	mutable std::string error;
 private:
 	bool File(const std::string &name, const uint8_t *&p, size_t &n) const;
 	std::vector<uint8_t> m_data;
 	std::map<std::string, std::pair<size_t, size_t>> m_dir;   // internal file -> offset, size
 	std::vector<FontDesc> m_fonts;
+	double m_zoom = 1;
 };
 
 // ---- layout (pixels; the rules of HELP_FORMAT.md 3, measured on the retail pictures)

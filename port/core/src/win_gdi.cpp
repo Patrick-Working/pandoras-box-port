@@ -3,6 +3,7 @@
 // control's background). Win32 rules (documented behaviour; the game's code does not show them) are marked "Win32".
 #include <functional>
 #include "pb/surface_gdi.h"
+#include "pb/text_notes.h"
 #include "win_internal.h"
 
 #include <algorithm>
@@ -97,6 +98,7 @@ struct Plotter {
 			if (pb::RectEmpty(i)) continue;
 			for (int y = i.top; y < i.bottom; y++)
 				for (int x = i.left; x < i.right; x++) pb::gdi::WritePixel(dc->surface, x, y, value);
+			pb::textnotes::Wiped(dc->surface, i);
 			drawn.Add(i);
 		}
 	}
@@ -239,6 +241,7 @@ int FillRect(HDC dc, const RECT *r, HBRUSH b)
 					// (M9: the dither pattern starts at the DC's window origin, Windows' default brush origin: the retail Save
 					// dialog's name box, E02)
 					pb::gdi::WritePixel(dc->surface, x, y, pb::gdi::BrushPixel(dc->surface, x - dc->origin.x, y - dc->origin.y, b->color, dc->screen));
+			pb::textnotes::Wiped(dc->surface, i);
 			pl.drawn.Add(i);
 		}
 		return 1;

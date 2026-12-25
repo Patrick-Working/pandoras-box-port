@@ -2,6 +2,7 @@
 // (src_tu/tu046_dibsurface.cpp TU 46 and src_tu/tu047_dibblit.cpp TU 47; SB 2-4).
 #include "pb/surface.h"
 #include "pb/surface_gdi.h"
+#include "pb/text_notes.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -68,6 +69,7 @@ bool Surface::Create(int w, int h, int bpp)   // 0x47df70
 void Surface::Destroy()   // 0x47e1e0
 {
 	SurfaceData &d = *m_d;
+	d.notes.reset();
 	if (!d.store.empty()) {
 		std::vector<uint8_t>().swap(d.store);
 		d.pitch = d.depth = d.height = d.width = 0;
@@ -121,6 +123,7 @@ bool Surface::MakeUnique()   // 0x47d8d0
 			gdi::BitBlt(*Mask(), 0, 0, nd.width, nd.height, old->mask.get(), 0, 0, kRopSrcCopy);
 		}
 		m_d->hasMask = old->hasMask;
+		if (old->notes) m_d->notes = std::make_shared<TextNotes>(*old->notes);
 	}
 	return true;
 }

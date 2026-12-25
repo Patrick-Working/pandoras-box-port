@@ -1,5 +1,6 @@
 // housing.cpp -- WID1 (docs/PORT_WIDE.md): the housing's layout, pointer and pictures, version 1. See pb/housing.h.
 #include "pb/housing.h"
+#include "pb/touch_zones.h"
 #include "pb/win.h"
 
 #include <algorithm>
@@ -14,7 +15,7 @@ const CmdName kNames[] = {
 	{Cmd::Menu, "menu"}, {Cmd::Back, "back"}, {Cmd::Help, "help"}, {Cmd::Magnifier, "magnifier"}, {Cmd::Rotate, "rotate"},
 	{Cmd::RotateBack, "rotate-back"}, {Cmd::Flip, "flip"}, {Cmd::ViewLeft, "view-left"}, {Cmd::ViewRight, "view-right"}, {Cmd::Grid, "grid"},
 	{Cmd::Slow, "slow"}, {Cmd::Normal, "normal"}, {Cmd::Blue, "blue"}, {Cmd::Yellow, "yellow"}, {Cmd::Red, "red"}, {Cmd::Green, "green"},
-	{Cmd::Eraser, "eraser"}, {Cmd::ClearAll, "clear-all"}, {Cmd::Fast, "fast"}, {Cmd::Animate, "animate"}, {Cmd::Labels, "labels"}, {Cmd::Hd, "hd"}, {Cmd::HdPack, "hd-pack"}, {Cmd::HdWork, "hd-work"}, {Cmd::HdGui, "hd-gui"}, {Cmd::HdAll, "hd-all"}, {Cmd::HdStart, "hd-start"}, {Cmd::HdStop, "hd-stop"}, {Cmd::HdClose, "hd-close"}, {Cmd::Restart, "restart"}, {Cmd::Free, "free"},
+	{Cmd::Eraser, "eraser"}, {Cmd::ClearAll, "clear-all"}, {Cmd::Undo, "undo"}, {Cmd::Fast, "fast"}, {Cmd::Animate, "animate"}, {Cmd::Labels, "labels"}, {Cmd::Hd, "hd"}, {Cmd::HdPack, "hd-pack"}, {Cmd::Tutorial, "tutorial"}, {Cmd::Gallery, "gallery"}, {Cmd::PuzzlesOnly, "puzzles-only"}, {Cmd::Options, "options"}, {Cmd::Load, "load"}, {Cmd::HdWork, "hd-work"}, {Cmd::HdGui, "hd-gui"}, {Cmd::HdAll, "hd-all"}, {Cmd::HdStart, "hd-start"}, {Cmd::HdStop, "hd-stop"}, {Cmd::HdClose, "hd-close"}, {Cmd::Restart, "restart"}, {Cmd::Free, "free"},
 		 {Cmd::Remove, "remove"}, {Cmd::Pause, "pause"}, {Cmd::Hint, "hint"}, {Cmd::Row0, "row0"}, {(Cmd)101, "row1"}, {(Cmd)102, "row2"}, {(Cmd)103, "row3"},
 	{(Cmd)104, "row4"}, {(Cmd)105, "row5"}, {(Cmd)106, "row6"}, {(Cmd)107, "row7"},
 };
@@ -39,18 +40,33 @@ namespace {
 
 constexpr double kLargest = 2.3;      // times the game's own size
 constexpr double kRow = 73;          // the middle of the top row where a side is wide
-constexpr double kUnder = 9;          // from the button's lowest edge to the middle of its name
 constexpr double kLabel = 17;        // a name's height under its button
+double Under(double name) { return 5.6 + .27 * name; }       // from the button's lowest edge to the middle of its name in letters of NAME
+double Below(double name) { return Under(name) + 14 + 1.1 * (name - Place::kNameLeast); }   // and from there to the next button at least
 
 } // namespace
 double Place::Name(double &width, double &size) const
 {
-	size = 12.5;
+	size = name;
 	width = Art::TextWidth(item.label, size);
 	if (width > labelW) { size *= labelW / width; width = labelW; }
 	return y + h / 2 + labelY;
 }
+double Place::WordX() const { return x + (ends ? (kBarEnd - kBarEndR) * h / 2 : 0); }
+double Place::WordBase(size_t i) const { return y - h / 2 + h * kBarMid + (kCapital - kWordStep * ((double)lines.size() - 1)) * letters / 2 + kWordStep * letters * (double)i; }
 namespace {
+// UIX4: the names of a row or a column in one size, the largest up to MOST in which each has its width
+void Names(std::vector<Place> &v, size_t first, double most)
+{
+	for (size_t i = first; i < v.size(); i++)
+		if (v[i].labelW > 0) most = std::min(most, v[i].labelW * 64 / std::max(1.0, Art::TextWidth(v[i].item.label, 64)));
+	most = std::max(most, Place::kNameLeast);
+	for (size_t i = first; i < v.size(); i++) {
+		v[i].labelY += Under(most) - Under(v[i].name);
+		v[i].name = most;
+	}
+}
+
 // one picture as large as its body fits a room, the body's middle at X, Y
 Place Fit(const Item &i, double x, double y, double w, double h, double label)
 {
@@ -60,7 +76,7 @@ Place Fit(const Item &i, double x, double y, double w, double h, double label)
 	p.x = x; p.y = y; p.k = k;
 	p.w = Place::Bw(i) * k; p.h = Place::Bh(i) * k;
 	p.labelW = label;
-	p.labelY = p.Low() + kUnder - (y + p.h / 2);               // (under the side and shadow, not on them)
+	p.labelY = p.Low() + Under(p.name) - (y + p.h / 2);               // (under the side and shadow, not on them)
 	return p;
 }
 
@@ -85,17 +101,89 @@ void Column(const std::vector<Item> &items, double units, double y0, double y1, 
 {
 	const double n = (double)items.size(), cx = (units - kPost) / 2;
 	if (items.empty()) return;
-	const double gap = items.back().cmd == Cmd::ClearAll && n > 1 ? 16 : 0;
-	step = std::min(step, (y1 - y0 - gap) / n);
-	const double h = std::min(most, step - kUnder - 14);         // (a name stands clear of the next button)
-	double k = kLargest, y = (y0 + y1 - gap - step * n) / 2 + (step - kLabel) / 2;
-	for (const Item &i : items) k = std::min(k, std::min((cx - 2) / std::max(i.bx + Place::Bw(i) / 2, i.pw - i.bx - Place::Bw(i) / 2), std::min(most / Place::Bh(i), h / std::max(Place::Bh(i), i.ph - i.by))));   // (the shadow stays on the wood)
+	const bool undo = items.back().cmd == Cmd::Undo;           // (the last one below "Clear All", as far away from it)
+	const double gap = items[items.size() - (undo ? 2 : 1)].cmd == Cmd::ClearAll && n > 1 ? 16 : 0;
+	step = std::min(step, (y1 - y0 - (undo ? 2 : 1) * gap) / n);
+	const double name = std::max(Place::kNameLeast, std::min(Place::kNameMost, Place::kNameLeast + (step - 79) * .2));   // (seven tools at 16:9: the room is the buttons')
+	const double h = std::min(most, step - Below(name));         // (a name stands clear of the next button)
+	const size_t first = out.size();
+	double k = kLargest, y = (y0 + y1 - (undo ? 2 : 1) * gap - step * n) / 2 + (step - kLabel) / 2;
+	for (const Item &i : items) if (i.cmd != Cmd::Undo) k = std::min(k, std::min((cx - 2) / std::max(i.bx + Place::Bw(i) / 2, i.pw - i.bx - Place::Bw(i) / 2), std::min(most / Place::Bh(i), h / std::max(Place::Bh(i), i.ph - i.by))));   // (the shadow stays on the wood)
 	for (const Item &i : items) {
-		if (gap > 0 && i.cmd == Cmd::ClearAll) y += gap;
-		const double q = same ? k : std::min(48.0, h) / std::max(Place::Bw(i), Place::Bh(i));
+		if (gap > 0 && (i.cmd == Cmd::ClearAll || i.cmd == Cmd::Undo)) y += gap;
+		const double q = same && i.cmd != Cmd::Undo ? k : std::min(48.0, h) / std::max(Place::Bw(i), Place::Bh(i));
 		out.push_back(Fit(i, cx, y, Place::Bw(i) * q, Place::Bh(i) * q, units - kPost - 4));
 		y += step;
 	}
+	Names(out, first, name);
+}
+
+// UIX1: the main menu's plates, one below the other from kBarTop on. All words have one size, the largest that leaves kWordPad beside the longest; a word of
+// two parts goes on two lines where it would have to be smaller than kWordLeast in one. Narrow sides: first the post at the edge gives way, then the handles
+void Bars(const std::vector<Item> &items, double units, Layout &l)
+{
+	if (items.empty()) return;
+	double one = 0, two = 0;                                   // the longest word at one em a unit, whole and in its parts
+	auto parts = [](const std::string &t) { std::vector<std::string> v; const size_t k = t.find(' '); v.push_back(t.substr(0, k)); if (k != std::string::npos) v.push_back(t.substr(k + 1)); return v; };
+	for (const Item &i : items) {
+		one = std::max(one, Art::TextWidth(i.word, 64) / 64);
+		for (const std::string &t : parts(i.word)) two = std::max(two, Art::TextWidth(t, 64) / 64);
+	}
+	const double handles = (kBarEnd + kBarEndR) * kBarH, rim = 2 * kBarRim * kBarH, beside = 2 * kWordPad + rim;
+	const bool split = units < one * kWordLeast + beside + handles + 8 + kLeastPost;
+	const double least = (split ? two : one) * kWordLeast + beside;   // (of the plate between its handles)
+	const bool ends = units >= least + handles + 8 + kLeastPost;
+	l.post = std::max(0.0, std::min(kPost, units - least - (ends ? handles + 8 : 10)));
+	if (l.post < kLeastPost) l.post = 0;
+	const double door = units - l.post, w = std::min(door - (ends ? 8 : 10), 224.0), body = w - (ends ? handles : 0);
+	// not higher than kWordMost of the plate; two lines: 3 units free above and below them, between the engraved lines
+	const double most = split ? (kBarBody * kBarH - rim - 6) / (kCapital + kWordStep) : kWordMost * kBarBody * kBarH / kCapital;
+	const double size = std::max(kWordLeast, std::min(most, (body - beside) / (split ? two : one)));
+	double y = kBarTop + kBarH / 2;
+	for (const Item &i : items) {
+		Place p;
+		p.item = i;
+		p.item.pw = p.item.bw = w;
+		p.item.ph = p.item.bh = kBarH;
+		p.item.bx = p.item.by = p.item.px = p.item.py = 0;
+		p.x = door / 2;
+		p.y = y;
+		p.w = w;
+		p.h = kBarH;
+		p.k = 1;
+		p.letters = size;
+		p.ends = ends;
+		if (split) p.lines = parts(i.word);
+		else p.lines.push_back(i.word);
+		l.right.push_back(p);
+		y += kBarStep;
+	}
+}
+
+// PAN1, Find and Fill (the owner, 2026-12-24: "can the colors be clustered in two columns, with erase and clear being in two columns, and the undo button
+// being on the bottom"): blue yellow / red green, a gap, erase and Clear All, a gap, Undo in the middle. DOOR: the free width, for two places of 48
+constexpr double kTwoColumns = 113;    // from this free width on two places of 48 stand side by side and the switches keep their 44 units
+void Palette(const std::vector<Item> &items, double door, double y0, double y1, std::vector<Place> &out)
+{
+	constexpr double kGap = 26, kMostStep = 92;
+	const double step = std::min(kMostStep, (y1 - y0 - 2 * kGap) / 4), off = std::min(52.0, door / 4), c = door / 2, h = std::min(58.0, step - Below(Place::kNameMost));
+	const size_t first = out.size();
+	double k = kLargest, y = (y0 + y1 - 4 * step - 2 * kGap) / 2 + (step - kLabel) / 2;
+	for (const Item &i : items)
+		if (i.cmd != Cmd::Undo) k = std::min(k, std::min(h / std::max(Place::Bh(i), i.ph - i.by), std::min((2 * off - 8) / Place::Bw(i), (off - 1) / std::max(i.bx + Place::Bw(i) / 2, i.pw - i.bx - Place::Bw(i) / 2))));
+	double body = 0;
+	for (size_t n = 0; n < items.size(); n++) {
+		const Item &i = items[n];
+		if (n && n % 2 == 0) y += step + (n >= 4 ? kGap : 0);
+		if (i.cmd == Cmd::Undo) {                                // (a disc: a little larger than the switches are high, as large to the eye)
+			const double d = std::min(step - Below(Place::kNameMost), std::max(44.0, body * 1.15));
+			out.push_back(Fit(i, c, y, d, d, door - 4));
+			continue;
+		}
+		out.push_back(Fit(i, c + (n % 2 ? off : -off), y, Place::Bw(i) * k, Place::Bh(i) * k, 2 * off - 4));
+		body = std::max(body, out.back().h);
+	}
+	Names(out, first, Place::kNameMost);
 }
 
 void Split(const std::vector<Item> &all, std::vector<Item> &top, std::vector<Item> &rest)
@@ -122,15 +210,34 @@ Layout Arrange(const State &s, double units)
 			Place p = Fit(w, kPost + (units - kPost) / 2, kPauseY, Place::Bw(w) * k, 1e9, units - kPost - 4);
 			p.y -= w.crown * p.k / 2;                              // (its dial counts, not the crown)
 			l.left.push_back(p);
+			// UIX4: its place is fixed, so its name takes what is left of the wood under it (to 576), nearer to it than other names
+			Names(l.left, l.left.size() - 1, std::min(Place::kNameMost, (573.9 - p.Low()) / .9));
+			Place &q = l.left.back();
+			q.labelY = std::min(q.labelY, 575.9 - .45 * q.name - (q.y + q.h / 2));
 			lrest.erase(lrest.begin() + (ptrdiff_t)i);
 			break;
 		}
 	Split(s.play, rtop, rrest);
+	std::vector<Item> bars;
+	for (size_t i = 0; i < rrest.size();)
+		if (rrest[i].word.empty()) i++;
+		else { bars.push_back(rrest[i]); rrest.erase(rrest.begin() + (ptrdiff_t)i); }
+	std::vector<Place> none;
+	Bars(bars, units, l);
+	none.swap(l.right);                                        // (behind Remove Player, in the game's order)
+	const double rdoor = units - l.post, rc = rdoor / 2;       // (the right side's wood)
 	// the open menu's rows: copper plates one below the other on the box's wood
 	for (size_t i = 0; i < s.rows.size(); i++) {
-		const double n = (double)s.rows.size(), h = s.page ? (n > 2 ? 52 : 58) : std::min(62.0, 364 / n), y = s.page ? kMenuY + kMenuH - 22 - h * (n - (double)i) : kMenuY + 90 + (364 - h * n) / 2 + h * (double)i;   // (seven rows: 48 units each; PAGE: at the foot, the words stand above)
-		l.rows.push_back(RowPlace{s.rows[i], kMenuX + kMenuW / 2.0 - 122, y + 2, kMenuX + kMenuW / 2.0 + 122, y + h - 2});
+		const double n = (double)s.rows.size(), room = kMenuH - 90 - 16, h = s.page ? (n > 2 ? 56 : 62) : std::min(66.0, room / n), high = s.page ? 48 : std::min(52.0, h - 6), wide = std::min(290.0, 142 / 25.0 * high);
+		const double y = (s.page ? kMenuY + kMenuH - 18 - h * (n - (double)i) : kMenuY + 90 + (room - h * n) / 2 + h * (double)i) + h / 2;   // (eight rows: 50 units each; PAGE: at the foot, the words stand above)
+		l.rows.push_back(RowPlace{s.rows[i], kMenuX + kMenuW / 2.0 - wide / 2, y - high / 2, kMenuX + kMenuW / 2.0 + wide / 2, y + high / 2});
 	}
+	double letters = 23;                                       // (one size for all: what the longest word allows, 12 units free on each side of it)
+	for (const RowPlace &r : l.rows) {
+		const double k = Art::TextWidth(r.item.label, 64) / 64, free = r.x1 - r.x0 - 2 * (.34 * (r.y1 - r.y0) + 12);
+		if (k > 0) letters = std::min(letters, free / k);
+	}
+	for (RowPlace &r : l.rows) r.letters = letters;
 	const double door = units - kPost, c = door / 2;
 	if (units < kFullSide) {
 		// Menu and Back one below the other above y = 200, a gap of at least 60 units, then the rest: one button level with the middle of the
@@ -152,24 +259,30 @@ Layout Arrange(const State &s, double units)
 				l.left.push_back(p);
 				x += step;
 			}
+			Names(l.left, first, Place::kNameMost);
 			double low = 0;                                         // the names of a row on one line
 			for (size_t i = first; i < l.left.size(); i++) low = std::max(low, l.left[i].y + l.left[i].h / 2 + l.left[i].labelY);
 			for (size_t i = first; i < l.left.size(); i++) l.left[i].labelY = low - l.left[i].y - l.left[i].h / 2;
 		};
 		l.plate = !s.title.empty();                               // (the start picture has nothing to say: plain wood)
 		line(ltop, kPost + c, kRow, 40, 72);
-		line(lrest, kPost + c, 436, 48, 72);                      // (the distance of Menu and Back above: one column each)
+		line(lrest, kPost + c, 432, 48, 72);                      // (the distance of Menu and Back above: one column each)
 	}
 	// the right side: one column, as the game's own strip has it. Restart, Free Puzzle, Remove player (each asks before it acts) at the top, level with Menu
 	const bool wide = units >= kFullSide;
-	if (!wide) Slots(rtop, c, door, l.right);
+	if (!wide) Slots(rtop, rc, rdoor, l.right);
 	else
 		for (size_t i = 0; i < rtop.size(); i++) {
-			const double x = rtop.size() > 1 ? i ? c + 36 : c - 36 : c;
-			l.right.push_back(Fit(rtop[i], x, kRow, 40, 46, rtop.size() > 1 ? 70 : door - 4));
+			const double x = rtop.size() > 1 ? i ? rc + 36 : rc - 36 : rc;
+			l.right.push_back(Fit(rtop[i], x, kRow, 40, 46, rtop.size() > 1 ? 70 : rdoor - 4));
+			if (i + 1 == rtop.size()) Names(l.right, 0, Place::kNameMost);
 		}
 	// six tools: a smaller gap, else they were too small
-	Column(rrest, units, !wide && rtop.size() > 1 ? (rrest.size() <= 5 ? 194 : 184) : rrest.size() <= 5 ? 170 : 130, 570, 86, 128, l.right);
+	const bool undo = rrest.size() == 7 && rrest.back().cmd == Cmd::Undo;
+	if (undo && door >= kTwoColumns) Palette(rrest, door, !wide && rtop.size() > 1 ? 170 : 124, 570, l.right);
+	else if (undo) Column(rrest, units, rtop.size() > 1 ? 180 : 118, rtop.size() > 1 ? 580 : 577, 86, 128, l.right);   // (16:9 has 79 units of wood)
+	else Column(rrest, units, !wide && rtop.size() > 1 ? (rrest.size() <= 5 ? 194 : 184) : rrest.size() <= 5 ? 170 : 130, 570, 86, 128, l.right);
+	l.right.insert(l.right.end(), none.begin(), none.end());
 	// one column: a single Help stands level with the middle of the tools
 	if (!wide && lrest.size() == 1 && !rrest.empty() && rrest.size() <= 5) {
 		double y0 = 1e9, y1 = -1e9;
@@ -180,11 +293,12 @@ Layout Arrange(const State &s, double units)
 	// in the order of the game's list
 	auto rank = [&](const Place &p) { size_t n = 0; while (n < s.nav.size() && s.nav[n].cmd != p.item.cmd) n++; return n; };
 	std::stable_sort(l.left.begin(), l.left.end(), [&](const Place &a, const Place &b) { return rank(a) < rank(b); });
+	zones::Grow(l, units);                                     // ZON1: what a finger presses
 	return l;
 }
 
 // ================================================================ Housing
-Housing::Housing() { SetSize(800, 600); }
+Housing::Housing() { KeepUndo(); SetSize(800, 600); }
 
 unsigned Housing::LoadArt(Directory *screens)
 {
@@ -334,21 +448,22 @@ void Housing::PaintPage(Picture &o) const
 	const double s = m_s, cx = kMenuW / 2.0 * s;
 	const std::vector<std::string> words = PageWords();
 	const uint32_t copper = 0xe29854, pale = 0xd6b08a;
-	Art::TextCentred(o, cx, 106 * s, words[0], 24 * s, copper);
+	Art::TextCentred(o, cx, 106 * s, words[0], 26 * s, copper);
 	const double top = m_layout.rows.empty() ? kMenuH : m_layout.rows.front().y0 - kMenuY;   // (the first button; the bar stands above it)
-	double size = 17.5, step = 22, y = 0;
+	double size = 20, step = 25, y = 0;
 	const double room = top - (words.back().empty() ? 8 : 64) - 126;
 	for (;; size -= .5, step -= .6) {                           // (three buttons: less room, smaller letters)
 		int lines = 0;
-		for (size_t i = 1; i + 1 < words.size(); i++) lines += (int)Art::Wrap(words[i], size * s, 390 * s).size();
+		for (size_t i = 1; i + 1 < words.size(); i++) lines += (int)Art::Wrap(words[i], size * s, 420 * s).size();
 		const double h = lines * step + ((double)words.size() - 3) * 5;
 		y = 126 + step / 2 + std::max(0.0, std::min(14.0, (room - h) / 2));
 		if (h <= room || size < 13) break;
 	}
 	for (size_t i = 1; i + 1 < words.size(); i++) {
-		for (const std::string &t : Art::Wrap(words[i], size * s, 390 * s)) { Art::TextCentred(o, cx, y * s, t, size * s, pale); y += step; }
+		for (const std::string &t : Art::Wrap(words[i], size * s, 420 * s)) { Art::TextCentred(o, cx, y * s, t, size * s, pale); y += step; }
 		y += 5;
 	}
+	m_pageLetters = size;
 	if (words.back().empty()) return;
 	// the bar: a trough cut into the wood, light at its lower right edge, and copper in it
 	const double bx = 71, bw = kMenuW - 142.0, by = top - 60, bh = 26, part = m_now.kind == HdWork::Finished ? 1 : std::min(1.0, std::max(0.0, m_now.share));
@@ -365,7 +480,7 @@ void Housing::PaintPage(Picture &o) const
 		const double li = 1.12 - .45 * q + (q < .12 ? .2 : 0) - (q > .88 ? .2 : 0);
 		p[0] = (uint8_t)std::min(255.0, 228 * li); p[1] = (uint8_t)std::min(255.0, 142 * li); p[2] = (uint8_t)std::min(255.0, 62 * li);
 	});
-	Art::TextCentred(o, cx, (by + bh + 17) * s, words.back(), 18 * s, pale);
+	Art::TextCentred(o, cx, (by + bh + 17) * s, words.back(), 19 * s, pale);
 }
 
 void Housing::NewSharp(std::shared_ptr<const HdUi> hd, Directory *screens)
@@ -435,7 +550,7 @@ bool Housing::Update()
 	look[0] = look[1] = "rails " + std::to_string(m_state.rails) + (m_labels ? " names" : "") + (HdOn() ? " hd\n" : "\n");
 	look[2] = HdOn() ? "hd\n" : "";
 	auto add = [&](std::string &t, const Item &i) {
-		t += std::string(NameOf(i.cmd)) + (i.lit ? "*" : "") + (i.grey ? "~" : "") + (i.cmd == m_held && m_inside ? "!" : "") + (i.cmd == m_hover ? "?" : "") + i.label + " " + i.number + "\n";
+		t += std::string(NameOf(i.cmd)) + (i.lit ? "*" : "") + (i.grey ? "~" : "") + (i.cmd == m_held && m_inside ? "!" : "") + (i.cmd == m_hover || i.hot ? "?" : "") + i.label + " " + i.number + "\n";
 	};
 	for (const Place &p : m_layout.left) add(look[0], p.item);
 	for (const RowPlace &p : m_layout.rows) add(look[2], p.item);
@@ -453,12 +568,13 @@ bool Housing::Update()
 	return changed;
 }
 
-const Picture &Housing::ButtonPicture(const Item &i, int w, int h, bool down, bool hover)
+const Picture &Housing::ButtonPicture(const Item &i, int w, int h, bool down, bool hover, bool ends)
 {
-	const int state = (down || i.lit ? 1 : 0) + (hover && !i.grey ? 2 : 0);
-	Picture &p = m_buttons[{i.face ? i.face : -1 - (int)i.sign, state, w, h, i.grey, i.mirror}];
+	const int state = (down || i.lit ? 1 : 0) + ((hover || i.hot) && !i.grey ? 2 : 0);
+	Picture &p = m_buttons[{!i.word.empty() ? (ends ? -1001 : -1002) : i.face ? i.face : -1 - (int)i.sign, state, w, h, i.grey, i.mirror}];
 	if (!p.Empty()) return p;
-	if (i.face) p = m_art.Face(i.face, state, w, h, i.grey, i.mirror);
+	if (!i.word.empty()) p = m_art.Bar(state, w, h, i.grey, ends);
+	else if (i.face) p = m_art.Face(i.face, state, w, h, i.grey, i.mirror);
 	else {
 		p = m_art.Button(std::min(w, h), i.sign, down ? Look::Pressed : i.lit ? Look::Lit : Look::Normal);
 		if (i.grey)
@@ -467,13 +583,26 @@ const Picture &Housing::ButtonPicture(const Item &i, int w, int h, bool down, bo
 	return p;
 }
 
+std::vector<std::string> Housing::NoteLines(const std::string &t, double width, double &size, double &step)
+{
+	std::vector<std::string> v;
+	for (size = kNoteMost;; size -= .5) {                        // (a long one in a narrow plate: smaller letters rather than a line that is cut off)
+		step = size * 1.24;
+		v = Art::Wrap(t, size * 4, width * 4);
+		if (step * (double)v.size() <= kNoteHigh || size <= 12) break;
+	}
+	if (step * (double)v.size() > kNoteHigh) { v.resize((size_t)(kNoteHigh / step)); v.back() += " ..."; }
+	return v;
+}
+
 Picture Housing::Paint(bool left)
 {
 	const Box b = Side(left);
 	if (b.w < 1 || b.h < 1) return Picture();
 	const bool plate = left && m_layout.plate;
-	Picture &base = m_panel[(left ? 0 : 2) + (plate ? 1 : 0) + 4 * m_state.rails];
-	if (base.Empty()) base = m_art.Panel(left, m_units, b.w, b.h, plate, m_state.rails);
+	const double post = left ? kPost : m_layout.post;
+	Picture &base = m_panel[(left ? 0 : 2) + (plate ? 1 : 0) + 4 * m_state.rails + 16 * (int)(post * 8)];
+	if (base.Empty()) base = m_art.Panel(left, m_units, b.w, b.h, plate, m_state.rails, post);
 	Picture o = base;
 	const double s = m_s;
 	const uint32_t copper = 0xe29854, pale = 0xd6b08a, bright = 0xf0be6e;
@@ -485,26 +614,33 @@ Picture Housing::Paint(bool left)
 			Art::TextCentred(o, cx, y * s, t, size * s, c);
 		};
 		{
-			if (!m_state.title.empty()) line(m_state.title, kPlateTop + 18, 17, copper);
-			double size = 14.5, step = 20;
-			std::vector<std::string> v = Art::Wrap(m_note, size * s, w * s);
-			if (v.size() > 6) {
-				size = 12;
-				step = 16.5;
-				v = Art::Wrap(m_note, size * s, w * s);
-				if (v.size() > 8) { v.resize(8); v.back() += " ..."; }
-			}
+			if (!m_state.title.empty()) line(m_state.title, kPlateTop + 18, 20, copper);
+			double size, step;
+			const std::vector<std::string> v = NoteLines(m_note, w, size, step);
 			double y = kPlateTop + 110 - step * ((double)v.size() - 1) / 2;
 			for (const std::string &t : v) { line(t, y, size, pale); y += step; }
-			if (!m_state.foot.empty()) line(m_state.foot, kPlateTop + 206, 20, bright);
+			if (!m_state.foot.empty()) line(m_state.foot, kPlateTop + 206, 22, bright);
 		}
 	}
 	const std::vector<Place> &places = left ? m_layout.left : m_layout.right;
 	for (const Place &p : places) {
 		const Item &i = p.item;
 		const bool down = i.cmd == m_held && m_inside;
-		const Picture &b2 = ButtonPicture(i, (int)(i.pw * p.k * s + .5), (int)(i.ph * p.k * s + .5), down, i.cmd == m_hover);
+		const Picture &b2 = ButtonPicture(i, (int)(i.pw * p.k * s + .5), (int)(i.ph * p.k * s + .5), down, i.cmd == m_hover, p.ends);
+		if (!i.word.empty()) {                                  // (below the plate there is more room for its shadow than above it)
+			const int pad = (b2.w - (int)(i.pw * p.k * s + .5)) / 2;
+			o.Blend(b2, (int)std::floor((p.x - p.w / 2) * s + .5) - pad, (int)std::floor((p.y - p.h / 2) * s + .5) - pad);
+		} else
 		o.Blend(b2, (int)std::floor(p.PicX() * s - b2.w / 2.0 + .5), (int)std::floor(p.PicY() * s - b2.h / 2.0 + .5));
+		if (!p.lines.empty()) {                                  // E3: the middle of the capitals in the middle of the plate, with two lines that of the pair
+			const double size = p.letters * s, push = down ? 1.6 * s : 0;
+			for (size_t n = 0; n < p.lines.size(); n++) {
+				const std::string &t = p.lines[n];
+				const double line = p.WordBase(n) * s + push, x = p.WordX() * s + push - Art::TextWidth(t, size) / 2;
+				if (!i.grey) Art::Text(o, x + .8 * s, line + .8 * s, t, size, 0xffd096, false);   // (dark, a light edge at the lower right, as the game's buttons have it)
+				Art::Text(o, x, line, t, size, i.grey ? kWordGrey : kWordInk, false);
+			}
+		}
 		if (!i.number.empty()) {                                // as CButton::Draw 0x501310 writes it: dark, a light edge at the lower right
 			const double k = p.k * s, size = 12 * k, x = p.PicX() * s + (i.nx - i.px - i.pw / 2) * k - Art::TextWidth(i.number, size) / 2, y = p.PicY() * s + (i.ny - i.py - i.ph / 2) * k;
 			if (!i.grey) Art::Text(o, x + k, y + k, i.number, size, 0xf8b064, false);
@@ -546,36 +682,34 @@ Picture Housing::PaintMenu()
 	if (m_state.page) PaintPage(o);
 	for (const RowPlace &r : m_layout.rows) {
 		const bool down = r.item.cmd == m_held && m_inside, lit = r.item.cmd == m_hover || r.item.lit;
-		const double cx = ((r.x0 + r.x1) / 2 - kMenuX) * s, cy = ((r.y0 + r.y1) / 2 - kMenuY) * s, W = (r.x1 - r.x0) * s, H = 48 * s, push = down ? 1.6 * s : 0;
+		const double cx = ((r.x0 + r.x1) / 2 - kMenuX) * s, cy = ((r.y0 + r.y1) / 2 - kMenuY) * s, W = (r.x1 - r.x0) * s, H = (r.y1 - r.y0) * s, push = down ? 1.6 * s : 0;
 		if (m_art.HasFaces(Art::kPlateKey)) {
-			const Picture p = m_art.Face(Art::kPlateKey, (down ? 1 : 0) + (lit ? 2 : 0), (int)(W + .5), (int)(H + .5), r.item.grey, false);
+			const Picture p = m_art.Bar((down ? 1 : 0) + (lit ? 2 : 0), (int)(W + .5), (int)(H + .5), r.item.grey, true);
 			o.Blend(p, (int)(cx - p.w / 2.0 + .5), (int)(cy - p.h / 2.0 + .5));
 		} else {
 			Picture bar;
 			bar.Create((int)W, (int)H, down ? 0xb06828ff : lit ? 0xf4b058ff : 0xdc8c3cff);
 			o.Blend(bar, (int)(cx - W / 2), (int)(cy - H / 2));
 		}
-		double size = 19 * s;
-		const double k = Art::TextWidth(r.item.label, size), room = W - 44 * s;
-		if (k > room) size *= room / k;
+		const double size = r.letters * s;
 		Art::TextCentred(o, cx - 2 * s + push + .8 * s, cy - 1.5 * s + push + .8 * s, r.item.label, size, r.item.grey ? 0x9a7a60 : 0xffd096, false);   // (dark, a light edge at the lower right, as the game's buttons have it)
 		Art::TextCentred(o, cx - 2 * s + push, cy - 1.5 * s + push, r.item.label, size, r.item.grey ? 0x4a3020 : 0x3f0f00, false);
 	}
 	return o;
 }
 
-Cmd Housing::HitTest(double x, double y) const
+Cmd Housing::HitTest(double x, double y, bool finger) const
 {
 	const double fx = (x - m_frame.x) / m_s, fy = (y - m_frame.y) / m_s;
 	for (const RowPlace &r : m_layout.rows)
-		if (fx >= r.x0 && fx < r.x1 && fy >= r.y0 && fy < r.y1) return r.item.cmd;
+		if (fx >= r.x0 && fx < r.x1 && fy >= (finger ? r.finger0 : r.y0) && fy < (finger ? r.finger1 : r.y1)) return r.item.cmd;
 	for (int side = 0; side < 2; side++) {
 		const Box &b = side ? m_right : m_left;
 		if (b.w < 1 || x < b.x || y < b.y || x >= b.x + b.w || y >= b.y + b.h) continue;
 		const double ux = (x - b.x) / m_s, uy = (y - b.y) / m_s;
 		if (MenuOpen()) break;
 		for (const Place &p : side ? m_layout.right : m_layout.left)
-			if (std::fabs(ux - p.x) <= p.HitW() / 2 && std::fabs(uy - p.y) <= p.HitH() / 2) return p.item.cmd;
+			if (std::fabs(ux - p.x) <= (finger ? p.fingerW : p.HitW()) / 2 && std::fabs(uy - p.y) <= (finger ? p.fingerH : p.HitH()) / 2) return p.item.cmd;
 	}
 	return Cmd::None;
 }
@@ -599,15 +733,16 @@ bool Housing::Centre(Cmd c, double &x, double &y) const
 }
 
 // a button works as the game's own buttons do: it acts when it is let go, and only when the pointer is still on it
-bool Housing::PointerDown(double x, double y)
+bool Housing::PointerDown(double x, double y, bool finger)
 {
 	if (m_down) return true;
+	m_finger = finger;
 	const bool menu = MenuOpen();
 	if (!menu && x >= m_frame.x && x < m_frame.x + m_frame.w && y >= m_frame.y && y < m_frame.y + m_frame.h) return false;
 	if (MoviePlaying()) return false;                          // a click anywhere ends the movie
 	m_down = true;                                            // wood, plate and the black rest: the housing's, without effect
 	Update();
-	m_held = HitTest(x, y);
+	m_held = HitTest(x, y, m_finger);
 	Tell(m_held);
 	if (!CanPress(m_held)) m_held = Cmd::None;
 	m_inside = m_held != Cmd::None;
@@ -650,7 +785,7 @@ void Housing::Hover(double x, double y)
 bool Housing::PointerMove(double x, double y)
 {
 	if (!m_down) return false;
-	if (m_held != Cmd::None) m_inside = HitTest(x, y) == m_held;
+	if (m_held != Cmd::None) m_inside = HitTest(x, y, m_finger) == m_held;
 	return true;
 }
 
@@ -659,7 +794,7 @@ bool Housing::PointerUp(double x, double y)
 	if (!m_down) return false;
 	Update();                                                   // what the game allows NOW counts
 	const Cmd c = m_held;
-	const bool on = c != Cmd::None && HitTest(x, y) == c;
+	const bool on = c != Cmd::None && HitTest(x, y, m_finger) == c;
 	PointerCancel();
 	if (on) Fire(c);
 	return true;
@@ -668,7 +803,7 @@ bool Housing::PointerUp(double x, double y)
 bool Housing::PressTurn(double x, double y)
 {
 	Update();
-	const Cmd c = HitTest(x, y);
+	const Cmd c = HitTest(x, y, true);                          // (only a finger turns so)
 	if (c != Cmd::Rotate && c != Cmd::RotateBack && c != Cmd::Flip) return false;
 	if (CanPress(c)) Fire(c);
 	return true;
@@ -758,6 +893,7 @@ void Housing::Send(const Step &s)
 	case Step::Park: InputNeutralMove(s.x, s.y); break;
 	case Step::KeyDown: InputKey(s.vk, 0, true, false); break;
 	case Step::KeyUp: InputKey(s.vk, 0, false, false); break;
+	case Step::TakeBack: TakeBack(); break;
 	}
 }
 

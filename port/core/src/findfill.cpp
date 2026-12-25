@@ -962,10 +962,46 @@ bool FindFillObject::Tick(double dt)
 
 void FindFillObject::ReplaceSolution(Solution *n)
 {
+	if (n && g_undoPlant != 1) m_before.clear();   // (PAN1: what is found stays found)
 	if (n != m_solution.get()) {
 		m_solution.reset(n);
 		UpdateCursor(0, 0);
 	}
+}
+
+// ---- PAN1: Undo (pb/findfill.h)
+bool g_keepUndo = false;
+int g_undoPlant = 0;
+
+std::vector<uint16_t> FindFillObject::BeforeFill() const { return g_keepUndo && m_collage ? m_collage->grid.cells : std::vector<uint16_t>(); }
+
+void FindFillObject::Remember(const std::vector<uint16_t> &was)
+{
+	if (was.empty() || !m_collage || was.size() != m_collage->grid.cells.size()) return;
+	const std::vector<uint16_t> &now = m_collage->grid.cells;
+	Before b;
+	for (size_t i = 0; i < was.size(); i++) {
+		if (was[i] == now[i]) continue;
+		const size_t from = i;
+		while (i < was.size() && was[i] != now[i]) b.was.push_back(was[i++]);
+		b.runs.push_back({(uint32_t)from, (uint32_t)(i - from)});
+	}
+	if (!b.runs.empty()) m_before.push_back(std::move(b));      // (the same colour once more changes nothing: no step)
+}
+
+bool FindFillObject::TakeBack()
+{
+	if (!CanTakeBack()) return false;
+	const Before b = std::move(m_before.back());
+	m_before.pop_back();
+	size_t k = 0;
+	for (const auto &r : b.runs)
+		for (uint32_t i = 0; i < r.second; i++) m_collage->grid.cells[r.first + i] = b.was[k++];
+	if (g_undoPlant == 4) m_tool = (m_tool + 1) % kTools;
+	m_collage->dirty = true;
+	if ((m_flags & 0x20) == 0x20) Music_PlaySound(0x3338);     // (the sound of an erased area)
+	Redraw(0);
+	return true;
 }
 
 LRESULT FindFillObject::HandleMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp)   // 0x495820 (QUIRK: returns wParam for a handled message)
@@ -1024,7 +1060,9 @@ void FindFillObject::OnToggle(int id, bool)   // v21 0x495c10
 		if (CButton *c = FindButton((unsigned)id)) c->SetHover(false);
 		if ((m_flags & 0x20) == 0x20) Music_PlaySound(0x3337);
 		if (Collage *c = m_collage.get()) {
+			const std::vector<uint16_t> was = g_undoPlant == 3 ? std::vector<uint16_t>() : BeforeFill();
 			c->grid.ClearFills();
+			Remember(was);
 			c->dirty = true;
 		}
 		Redraw(0);
@@ -1116,6 +1154,7 @@ void FindFillObject::Redraw(int mode)
 bool FindFillObject::LoadPuzzleFile(const std::string &name)   // 0x496230
 {
 	MultiFile mf;
+	if (g_undoPlant != 2) m_before.clear();                     // (PAN1)
 	SetProgress(10);
 	bool r = mf.Open(name, m_dirPuzzle, true) || mf.Open(name, nullptr, true);
 	SetProgress(0x19);
@@ -1189,7 +1228,7 @@ bool FindFillObject::UpdateCursor(int, int)   // 0x4969a0 (QUIRK: the same curso
 		POINT pt{0, 0};
 		GetCursorPos(&pt);
 		ScreenToClient(m_hwndPuzzle, &pt);
-		if (pt.x < 0xb9 || pt.x >= 0x2d5 || pt.y < 0 || pt.y >= 0x21c) {
+		if (pt.x < kTraysWidth || pt.x >= 0x2d5 || pt.y < 0 || pt.y >= 0x21c) {
 			m_cursorId = 0;
 			return false;
 		}
@@ -1260,7 +1299,9 @@ bool FindFillObject::OnMouse(UINT msg, int x, int y, int flags)   // 0x496bc0 (t
 					ShowHint(!found);
 				}
 			} else {
+				const std::vector<uint16_t> was = BeforeFill();
 				a->FillRegion(x, y, m_tool - 1);
+				Remember(was);
 				int mask = a->grid.GetSolvedMask();   // CreateSolutionFromGrid 0x49ac20
 				a->dirty = true;
 				ReplaceSolution(mask ? new Solution(a, &a->grid, (unsigned)mask, this) : nullptr);
@@ -1274,7 +1315,9 @@ bool FindFillObject::OnMouse(UINT msg, int x, int y, int flags)   // 0x496bc0 (t
 		break;
 	case WM_RBUTTONDOWN:
 		if (hit && !(m_flags & 0x80)) {
+			const std::vector<uint16_t> was = BeforeFill();
 			a->FillRegion(x, y, -1);
+			Remember(was);
 			int mask = a->grid.GetSolvedMask();
 			a->dirty = true;
 			ReplaceSolution(mask ? new Solution(a, &a->grid, (unsigned)mask, this) : nullptr);

@@ -123,6 +123,17 @@ double SignDist(Sign k, V p, double n)
 		d = BoxDist(V{x, y}, V{0, 0}, n * .25, n * .13, n * .03);
 		return std::max(d, w * .22 - std::fabs(x + n * .08));
 	}
+	case Sign::Undo: {   // PAN1: back to the left over the top, open below: neither Restart's circle nor the arrows that turn
+		const double cy = c + n * .045, r = n * .18, wd = n * .072, top = cy - r;
+		double a = std::atan2(p.y - cy, p.x - c) * 180 / kPi;
+		if (a < -90) a += 360;
+		d = a <= 120 ? std::fabs(std::hypot(p.x - c, p.y - cy) - r) - wd / 2 : 1e9;
+		const double q = 120 * kPi / 180;
+		d = std::min(d, SegDist(p, V{c + (r - wd / 2) * std::cos(q), cy + (r - wd / 2) * std::sin(q)}, V{c + (r + wd / 2) * std::cos(q), cy + (r + wd / 2) * std::sin(q)}));
+		d = std::min(d, BoxDist(p, V{c - n * .075, top}, n * .08, wd / 2, 0));
+		poly({{c - n * .29, top}, {c - n * .12, top - n * .13}, {c - n * .12, top + n * .13}});
+		break;
+	}
 	case Sign::Pause:
 		for (double q : {-1.0, 1.0}) box(c + q * n * .1, c, w * .62, n * .2, 0);
 		break;
@@ -462,7 +473,7 @@ double Art::PlateWidth(double units)
 	return HasPlate(units) ? std::min(216.0, std::floor(units + .5) - kPost - 16) : 0;
 }
 
-Picture Art::Panel(bool left, double units, int pxW, int pxH, bool plate, int rails) const
+Picture Art::Panel(bool left, double units, int pxW, int pxH, bool plate, int rails, double postWidth) const
 {
 	Picture out;
 	units = std::min(units, kMaxSide);
@@ -473,7 +484,7 @@ Picture Art::Panel(bool left, double units, int pxW, int pxH, bool plate, int ra
 	const Rgb &aPost = sharp ? m->large[0] : m->post, &aWood = sharp ? m->large[1] : m->wood, &aPlate = sharp ? m->large[2] : m->plate;
 	Rgb o;   // built at one pixel a unit, as a RIGHT side (the post at the outer = right edge), then mirrored for the left
 	o.Create(w * Z, 600 * Z, 30, 11, 5);
-	int post = std::min(w, (int)kPost), d = w - post;
+	int post = std::min(w, (int)(std::min(kPost, std::max(0.0, postWidth)) + .5)), d = w - post;
 	if (!aWood.v.empty()) {
 		if (d > 0) {
 			const Rgb &tile = aWood;
@@ -498,7 +509,7 @@ Picture Art::Panel(bool left, double units, int pxW, int pxH, bool plate, int ra
 				Paste(o, Join(aPlate, bw * Z, Z), (d - bw) / 2 * Z, (int)kPlateTop * Z);
 			}
 		}
-		Paste(o, post < (int)kPost ? Crop(aPost, ((int)kPost - post) * Z, 0, (int)kPost * Z, aPost.h) : aPost, d * Z, 42 * Z);
+		if (post > 0) Paste(o, post < (int)kPost ? Crop(aPost, ((int)kPost - post) * Z, 0, (int)kPost * Z, aPost.h) : aPost, d * Z, 42 * Z);
 	}
 	if (left) Mirror(o);
 	const Rgb *rail = (sharp ? m->largeRails : m->rails)[rails == 1];
@@ -550,7 +561,18 @@ Picture Art::MenuBox(int pxW, int pxH) const
 		return o;
 	}
 	Rgb r;
-	if (!Large(m->menu, pxW, pxH, r)) r = Resize(m->menu, pxW, pxH);
+	const int was = std::min(pxH, (int)((double)pxW * m->menu.h / m->menu.w + .5));   // (the disc's own shape; UIX1: what the box is higher goes into the plain wood)
+	if (!Large(m->menu, pxW, was, r)) r = Resize(m->menu, pxW, was);
+	if (was < pxH) {                                            // there and back and on, twice: no step in the grain
+		Rgb q;
+		q.Create(pxW, pxH, 3);
+		const int back = (pxH - was) / 2, at = (int)(was * .62);
+		for (int y = 0; y < pxH; y++) {
+			const int from = y < at ? y : y < at + back ? 2 * at - 1 - y : std::min(was - 1, y - 2 * back);
+			std::copy(r.At(0, from), r.At(0, from) + 3 * pxW, q.At(0, y));
+		}
+		r = q;
+	}
 	for (int y = 0; y < pxH; y++)
 		for (int x = 0; x < pxW; x++)
 			for (int z = 0; z < 3; z++) o.At(x, y)[z] = Byte(r.At(x, y)[z]);
@@ -846,7 +868,29 @@ bool Art::PutFaces(int key, const Picture p[4])
 	return HasFaces(key);
 }
 
-Picture Art::Face(int key, int state, int pxW, int pxH, bool grey, bool mirror) const
+Picture Art::Face(int key, int state, int pxW, int pxH, bool grey, bool mirror) const { return Draw(key, state, pxW, pxH, grey, mirror, 0, true); }
+
+Picture Art::Bar(int state, int pxW, int pxH, bool grey, bool ends) const
+{
+	if (!HasFaces(kPlateKey)) {                                 // (missing: a plain plate)
+		Picture out;
+		const int pad = FacePad(pxH), e = std::max(1, pxH / 24);
+		out.Create(pxW + 2 * pad, pxH + 2 * pad, 0);
+		for (int y = pad; y < pad + pxH; y++)
+			for (int x = pad; x < pad + pxW; x++) {
+				const bool edge = x < pad + e || y < pad + e || x >= pad + pxW - e || y >= pad + pxH - e;
+				uint8_t *p = out.At(x, y);
+				p[0] = edge ? 120 : state & 2 ? 244 : 220; p[1] = edge ? 60 : state & 2 ? 176 : 140; p[2] = edge ? 20 : state & 2 ? 88 : 60; p[3] = grey ? 128 : 255;
+			}
+		return out;
+	}
+	const Faces &f = m->faces.find(kPlateKey)->second;           // (the plate alone is 25 of its rows high; its body from column 6 to 135, the handles to 142)
+	const double k = pxH / 25.0;
+	return Draw(kPlateKey, state, (int)(f.f[0].w * k + .5), (int)(f.f[0].h * k + .5), grey, false, std::min(pxW, (int)((ends ? 142 : 129) * k)), ends);
+}
+
+// WIDE (0: PXW): the picture PXW wide cut to so much, its two ends left; without ENDS from the plate's own edge on
+Picture Art::Draw(int key, int state, int pxW, int pxH, bool grey, bool mirror, int wide, bool ends) const
 {
 	Picture out;
 	if (!HasFaces(key) || pxW < 4 || pxH < 4 || pxW > 2048 || pxH > 2048) return out;
@@ -859,6 +903,39 @@ Picture Art::Face(int key, int state, int pxW, int pxH, bool grey, bool mirror) 
 	if (!SharpFace(f, state, pxW, pxH, c, a, slope)) {
 		c = Resize(src, pxW, pxH);
 		a = Resize(f.a[state], pxW * (w + 2) / w, pxH * (h + 2) / h, true);
+	}
+	if (wide > 0) {
+		const double k = (double)pxW / w;
+		const int m0 = ends ? (int)((a.w - pxW) / 2) : 0, from = ends ? 0 : (int)std::ceil((6 + (state & 1)) * k), to = (int)std::floor((ends ? 142 : 135 + (state & 1)) * k), soft = std::max(2, wide - (int)((ends ? 40 : 20) * k));   // (all over the middle: the copper is brighter at one end than at the other)
+		const int ax = (a.w - pxW) / 2;
+		auto cut = [&](const Rgb &p, int at, int margin) {      // AT: where PXW begins in P
+			Rgb q;
+			const int n = wide + 2 * margin, half = wide / 2 + margin;
+			q.Create(n, p.h);
+			for (int y = 0; y < p.h; y++)
+				for (int x = 0; x < n; x++) {
+					const int l = at + from - margin + x, r = at + to + margin - n + x;
+					const float t = (float)Clamp((x - half + soft / 2.0) / soft, 0, 1);
+					const float *u = p.At(std::min(p.w - 1, std::max(0, l)), y), *v = p.At(std::min(p.w - 1, std::max(0, r)), y);
+					for (int z = 0; z < 3; z++) q.At(x, y)[z] = u[z] * (1 - t) + v[z] * t;
+				}
+			return q;
+		};
+		if (!ends)                                               // (no trace of the handles on the plate's own edge: there it is all the way as in its middle)
+			for (int side = 0; side < 2; side++)
+				for (int x = side ? to - (int)(4 * k) : from; x < (side ? to : from + (int)(4 * k)); x++) {
+					const int d = state & 1, X = std::min(c.w - 1, std::max(0, x)), m0 = (int)((10 + d) * k), m1 = (int)((15 + d) * k);
+					double sum[3] = {0, 0, 0};
+					for (int y = m0; y < m1; y++) for (int z = 0; z < 3; z++) sum[z] += c.At(X, y)[z];
+					const double x1 = (side ? (to - x) / k : (x - from) / k), a0 = d + (side ? 1.2 + x1 * .5 : 1.2 + x1 * .8), a1 = d + (side ? 23.6 - x1 * .3 : 23.4 - x1 * .5);   // (as the corners are cut)
+					for (int y = 0; y < c.h; y++) {
+						const double t = Clamp(std::min((y + .5) / k - a0, a1 - (y + .5) / k) / .8, 0, 1);
+						for (int z = 0; z < 3; z++) c.At(X, y)[z] = (float)(c.At(X, y)[z] * (1 - t) + sum[z] / (m1 - m0) * t);
+					}
+				}
+		a = cut(a, ax, m0);
+		c = cut(c, 0, 0);
+		pxW = wide;
 	}
 	const double ex = (a.w - pxW) / 2.0, ey = (a.h - pxH) / 2.0;
 	const int W = pxW + 2 * pad, H = pxH + 2 * pad;
@@ -886,7 +963,7 @@ Picture Art::Face(int key, int state, int pxW, int pxH, bool grey, bool mirror) 
 	// the sign alone is mirrored: a round piece of the disc (its side at the lower right and the light on its edge stay)
 	const double cx = pxW * .43, cy = pxH * .425, rad = std::min(pxW, pxH) * .385;
 	out.Create(W, H, 0);
-	const double k = grey ? .5 : 1;
+	const double k = grey ? wide > 0 ? .62 : .5 : 1;            // (UIX1: a plate with a word is less see-through, so that the word can be read)
 	for (int y = 0; y < H; y++)
 		for (int x = 0; x < W; x++) {
 			uint8_t *p = out.At(x, y);
@@ -903,7 +980,7 @@ Picture Art::Face(int key, int state, int pxW, int pxH, bool grey, bool mirror) 
 			if (grey) {                                            // (its shadow must not show through)
 				const double was = p[3] / 255.0;
 				p[3] = Byte(255 * was * (1 - al1));
-				Mix(p, col[0], col[1], col[2], .5 * al1);
+				Mix(p, col[0], col[1], col[2], k * al1);
 			} else Mix(p, col[0], col[1], col[2], al1);
 		}
 	return out;

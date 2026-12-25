@@ -80,6 +80,8 @@ add_library(pb_core STATIC
   core/src/strings.cpp
   core/src/game_files.cpp
   core/src/surface.cpp
+  core/src/text_notes.cpp
+  core/src/text_view.cpp
   core/src/surface_gdi.cpp
   core/src/surface_blit.cpp
   core/src/surface_color.cpp
@@ -120,6 +122,7 @@ add_library(pb_core STATIC
   core/src/ui_story.cpp
   core/src/ui_city.cpp
   core/src/ui_menu.cpp
+  core/src/wide_frames.cpp
   core/src/ui_about.cpp
   core/src/ui_eula.cpp
   core/src/ui_splash.cpp
@@ -223,7 +226,7 @@ target_sources(pb_core PRIVATE core/src/wave_pack.cpp)
 target_link_libraries(pb_core PRIVATE pb_vorbis)
 
 # ---- WID1 (docs/PORT_WIDE.md): the housing of the WIDE view: its pictures, its layout and buttons, its contact with the game (build.py --wide)
-target_sources(pb_core PRIVATE core/src/hdui.cpp core/src/sharp_view.cpp core/src/housing_art.cpp core/src/housing.cpp core/src/housing_game.cpp)
+target_sources(pb_core PRIVATE core/src/hdui.cpp core/src/sharp_view.cpp core/src/housing_art.cpp core/src/housing.cpp core/src/housing_game.cpp core/src/touch_zones.cpp core/src/list_swipe.cpp core/src/text_strip.cpp)
 
 # ---- VID1 (docs/PORT_VIDEO.md): the movies: AVI reader and player in pb_core; the decoder in pb_video, a library of its own that pb_game loads
 # while it runs (FFmpeg, LGPL 2.1 or later: it must stay replaceable). FFmpeg is built once with video/build-ffmpeg.sh; not there: no pb_video,

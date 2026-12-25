@@ -7,6 +7,7 @@
 #include "pb/os_files.h"
 #include "pb/surface_gdi.h"
 #include "pb/text.h"
+#include "pb/text_notes.h"
 #include "win_internal.h"
 
 #include <algorithm>
@@ -157,6 +158,7 @@ void FillSurfaceRect(HDC dc, const RECT &r, COLORREF c, const RECT *limit)
 		uint32_t v = SolidPixel(dc->surface, c);
 		for (int y = i.top; y < i.bottom; y++)
 			for (int x = i.left; x < i.right; x++) pb::gdi::WritePixel(dc->surface, x, y, v);
+		pb::textnotes::Wiped(dc->surface, i);
 		drawn.Add(i);
 	}
 	if (dc->screen && !drawn.Empty()) MarkScreenDirty(drawn);
@@ -164,13 +166,34 @@ void FillSurfaceRect(HDC dc, const RECT &r, COLORREF c, const RECT *limit)
 
 // Draw n characters with the pen starting at (penX, baseline) in SURFACE coordinates. dx: per-character advances
 // (ExtTextOut) or null. Returns the drawn width.
-int DrawGlyphs(HDC dc, Realized &rf, int penX, int baseline, const char *s, int n, const int *dx, const RECT *limit)
+int DrawGlyphs(HDC dc, const std::shared_ptr<Realized> &own, int penX, int baseline, const char *s, int n, const int *dx, const RECT *limit)
 {
+	Realized &rf = *own;
 	pb::Surface &surf = dc->surface;
 	if (!surf.HasPixels()) return 0;
 	std::vector<RECT> clips = ClipRects(dc, limit);
 	bool aa = surf.Depth() > 8;
 	pb::Region drawn;
+	// TXT1 (pb/text_notes.h): the WIDE view draws the letters again, smooth; what is drawn here stays as it is
+	std::unique_ptr<pb::textnotes::Drawing> note;
+	if (pb::textnotes::On() && aa) {
+		auto run = std::make_shared<pb::TextRun>();
+		run->text.assign(s, (size_t)n);
+		run->font = own;
+		run->color = pb::gdi::PixelToColor(surf, SolidPixel(surf, dc->textColor));   // (as it is shown)
+		const pb::font::Metrics &tm = rf.TextMetrics();
+		int pen = penX, l = penX, r = penX;
+		for (int i = 0; i < n; i++) {
+			const pb::font::Glyph &g = rf.GlyphOf((uint8_t)s[i], aa);
+			run->pen.push_back(pen - penX);
+			l = std::min(l, pen + g.left);
+			pen += dx ? dx[i] : g.advance;
+			r = std::max(r, std::max(pen, pen + g.left + g.width - g.advance));
+		}
+		run->pen.push_back(pen - penX);
+		if (run->text.find_first_not_of(" \r\n\t") != std::string::npos)
+			note.reset(new pb::textnotes::Drawing(surf, std::move(run), penX, baseline, RECT{l - 2, baseline - tm.ascent - 1, r + 2, baseline + tm.descent + 1}, clips));
+	}
 	int x = penX;
 	for (int i = 0; i < n; i++) {
 		const pb::font::Glyph &g = rf.GlyphOf((uint8_t)s[i], aa);
@@ -179,13 +202,14 @@ int DrawGlyphs(HDC dc, Realized &rf, int penX, int baseline, const char *s, int 
 		for (const RECT &cr : clips) {
 			RECT r = pb::RectIntersect(gr, cr);
 			if (pb::RectEmpty(r)) continue;
-			for (int py = r.top; py < r.bottom; py++)
+			for (int py = r.top; py < r.bottom && !pb::textnotes::Blank; py++)
 				for (int px = r.left; px < r.right; px++)
 					BlendPixel(surf, px, py, dc->textColor, g.coverage[(size_t)(py - gy) * g.width + (px - gx)]);
 			drawn.Add(r);
 		}
 		x += dx ? dx[i] : g.advance;
 	}
+	if (note) note->Done();
 	if (dc->screen && !drawn.Empty()) MarkScreenDirty(drawn);
 	return x - penX;
 }
@@ -248,7 +272,7 @@ BOOL TextCore(HDC dc, int x, int y, UINT options, const RECT *rect, const char *
 		FillSurfaceRect(dc, RECT{boxL + ox, baseline - tm.ascent + oy, boxR + ox, baseline + tm.descent + oy},
 			dc->bkColor, limit);
 	}
-	if (n > 0) DrawGlyphs(dc, *rf, left + ox, baseline + oy, s, n, dx, limit);
+	if (n > 0) DrawGlyphs(dc, rf, left + ox, baseline + oy, s, n, dx, limit);
 	if (tm.underlined || tm.struckOut) {
 		int t, th;
 		if (tm.underlined) {

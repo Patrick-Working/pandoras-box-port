@@ -3,6 +3,7 @@
 // the original's address; "PORT:" marks deviations.
 #include "pb/ui.h"
 #include "pb/evlog.h"
+#include "pb/wide_frames.h"
 
 #include <algorithm>
 #include <cstring>
@@ -160,7 +161,10 @@ bool CText::Draw(const PAINTSTRUCT &ps)   // 0x4fea20 (the whole line is drawn w
 {
 	if (!m_bShown) return true;
 	RECT r;
-	if (!IntersectRect(&r, &m_rc, &ps.rcPaint)) return true;
+	const RECT all = m_edge ? m_edge->Around(m_rc) : m_rc;
+	if (!IntersectRect(&r, &all, &ps.rcPaint)) return true;
+	if (m_edge && style.align >= 0 && style.align <= 2)
+		m_edge->Draw(m24, f60, s64, style.align == 0 ? 0x18u : style.align == 1 ? 0x1au : 0x1eu, style.align == 0 ? m_rc.left : style.align == 1 ? m_rc.right : RcW(m_rc) / 2 + m_rc.left, m_rc.bottom - 5, ps.rcPaint);
 	HDC dc = CreateSurfaceDC(m24);
 	int x = 0, y = 0;
 	switch (style.align) {
@@ -173,6 +177,11 @@ bool CText::Draw(const PAINTSTRUCT &ps)   // 0x4fea20 (the whole line is drawn w
 	SetBkColor(dc, 0);
 	SetBkMode(dc, TRANSPARENT);
 	HGDIOBJ old = SelectObject(dc, (HGDIOBJ)f60);
+	const size_t cut = m_lineStep ? s64.find('\n') : std::string::npos;   // PORT (UIX4)
+	if (cut != std::string::npos) {
+		TextOutA(dc, x, y - m_lineStep, s64.data(), (int)cut);
+		TextOutA(dc, x, y, s64.data() + cut + 1, (int)(s64.size() - cut - 1));
+	} else
 	TextOutA(dc, x, y, s64.data(), (int)s64.size());
 	SelectObject(dc, old);
 	DeleteDC(dc);
@@ -411,7 +420,9 @@ void CButton::FreeResources()   // 0x502680
 	for (int i = 0; i < 5; i++) {
 		m_face[i].Destroy();
 		m_mask[i].Destroy();
+		m_pieces[i].clear();
 	}
+	m_disc = m_discMask = Surface();
 	bmp.Destroy();
 	f2c = false;
 }
@@ -838,7 +849,9 @@ void CButton::MouseEnter(const POINT &)   // 0x500e70
 	if (m_bHover) return;
 	CScreen *s = FW().Scr(m_nScreenId);
 	if (s && !s->m_busy && m_bSound) Music_PlaySound(0x14);
-	StatusBarSetText(m_status);
+	// PORT (UIX4): a screen or box that opens gives its first button the focus. In the wide view that says nothing: the pointer is not there, a finger's has gone
+	// away, and "Menu items: ..." stayed on the plate until another button was pressed
+	StatusBarSetText(g_wideScreens && FW().opening ? std::string() : m_status);
 	m_bHover = true;
 	Invalidate();
 	UpdateWindow(s ? s->Hwnd() : nullptr);
@@ -974,6 +987,7 @@ void CButton::Shown(ShownPictures &o) const   // PORT (HDG1): the face Draw 0x50
 	if (m_bHover && ((st ? m_face[3] : m_face[2]).HasPixels() || !m_face[1].HasPixels())) st += 2;
 	const int w = m_rc.right - m_rc.left, h = m_rc.bottom - m_rc.top;
 	const size_t n = o.size();
+	if (!m_pieces[st].empty()) { wideframes::AddPieces(o, m_pieces[st], m_face[st], m_rc.left, m_rc.top, true); return; }
 	if (m_face[1].HasPixels()) AddShown(o, m_face[st], RECT{0, 0, m_face[st].Width(), m_face[st].Height()}, m_rc.left, m_rc.top, true, m_mask[st].HasPixels() || (m_bMaskOnly && m_mask[0].HasPixels()));
 	else AddShown(o, m_face[0], RECT{m_nStripW * st, 0, m_nStripW * st + w, h}, m_rc.left, m_rc.top, true, m_mask[0].HasPixels());
 	if (o.size() == n) return;
@@ -1026,6 +1040,9 @@ void CListBox::LoadResources()   // 0x504290
 void CListBox::FreeResources()   // 0x504530
 {
 	m_frame.Destroy();
+	m_disc.Destroy();
+	m_pieces.clear();
+	for (int i = 0; i < 4; i++) { m_arrowPieces[i].clear(); m_arrowDisc[i] = Surface(); }
 	m_up[0].Destroy();
 	m_up[1].Destroy();
 	m_down[0].Destroy();
@@ -1129,16 +1146,20 @@ bool CListBox::Draw(const PAINTSTRUCT &ps)   // 0x504ab0
 		++it;
 	}
 	if (m_hasBar) {
-		RECT r{m_rc.right - 0x17, m_rc.top, m_rc.right, m_rc.top + 0x17};
+		if (!m_arrowPieces[0].empty() && m_frame.Width() < RcW(m_rc)) {   // PORT (UIX4): the marble ends before the bar, and the screen's own trough is narrower than the larger bar
+			Rect trough{m_rc.right - m_barW, m_rc.top, m_rc.right, m_rc.bottom};
+			m24.FillRect(&trough, 0xf356f);
+		}
+		RECT r{m_rc.right - m_barW, m_rc.top, m_rc.right, m_rc.top + m_barH};
 		m24.BitBlt(r.left, r.top, RcW(r), RcH(r), (m_pressed == -2 && m_nHot == -2) ? &m_up[1] : &m_up[0], 0, 0, kRopSrcCopy);
-		r = RECT{m_rc.right - 0x17, m_rc.bottom - 0x17, m_rc.right, m_rc.bottom};
+		r = RECT{m_rc.right - m_barW, m_rc.bottom - m_barH, m_rc.right, m_rc.bottom};
 		m24.BitBlt(r.left, r.top, RcW(r), RcH(r), (m_pressed == -3 && m_nHot == -3) ? &m_down[1] : &m_down[0], 0, 0, kRopSrcCopy);
 		HDC dc2 = CreateSurfaceDC(m24);
 		DrawScrollBar(dc2, m_nHot == -4 || m_pressed == -4, m_pressed == -4);
 		DeleteDC(dc2);
 		switch (m_nHot) {
-		case -2: r = RECT{m_rc.right - 0x17, m_rc.top, m_rc.right, m_rc.top + 0x17}; break;
-		case -3: r = RECT{m_rc.right - 0x17, m_rc.bottom - 0x17, m_rc.right, m_rc.bottom}; break;
+		case -2: r = RECT{m_rc.right - m_barW, m_rc.top, m_rc.right, m_rc.top + m_barH}; break;
+		case -3: r = RECT{m_rc.right - m_barW, m_rc.bottom - m_barH, m_rc.right, m_rc.bottom}; break;
 		case -5: r = m_rcAbove; break;
 		case -6: r = m_rcBelow; break;
 		default: return true;
@@ -1157,15 +1178,22 @@ bool CListBox::Draw(const PAINTSTRUCT &ps)   // 0x504ab0
 void CListBox::Shown(ShownPictures &o) const   // PORT (HDG1)
 {
 	if (!m_bShown || !m_callback) return;
-	AddShown(o, m_frame, RECT{0, 0, std::min((int)(m_rc.right - m_rc.left), m_frame.Width()), std::min((int)(m_rc.bottom - m_rc.top), m_frame.Height())}, m_rc.left, m_rc.top, false, false);
+	if (!m_pieces.empty()) wideframes::AddPieces(o, m_pieces, m_frame, m_rc.left, m_rc.top, false);
+	else AddShown(o, m_frame, RECT{0, 0, std::min((int)(m_rc.right - m_rc.left), m_frame.Width()), std::min((int)(m_rc.bottom - m_rc.top), m_frame.Height())}, m_rc.left, m_rc.top, false, false);
 	if (!m_hasBar) return;
-	AddShown(o, m_up[m_pressed == -2 && m_nHot == -2], m_rc.right - 0x17, m_rc.top);
-	AddShown(o, m_down[m_pressed == -3 && m_nHot == -3], m_rc.right - 0x17, m_rc.bottom - 0x17);
+	const int u = m_pressed == -2 && m_nHot == -2, d = m_pressed == -3 && m_nHot == -3;
+	if (!m_arrowPieces[0].empty()) {
+		wideframes::AddPieces(o, m_arrowPieces[u], m_up[u], m_rc.right - m_barW, m_rc.top, false);
+		wideframes::AddPieces(o, m_arrowPieces[2 + d], m_down[d], m_rc.right - m_barW, m_rc.bottom - m_barH, false);
+		return;
+	}
+	AddShown(o, m_up[u], m_rc.right - m_barW, m_rc.top);
+	AddShown(o, m_down[d], m_rc.right - m_barW, m_rc.bottom - m_barH);
 }
 
 void CListBox::DrawScrollBar(HDC dc, bool a, bool b)   // 0x504e70 (equivalent row)
 {
-	RECT r{m_rc.right - 0x17, m_rc.top + 0x17, m_rc.right - 1, m_rc.bottom - 0x17};
+	RECT r{m_rc.right - m_barW, m_rc.top + m_barH, m_rc.right - 1, m_rc.bottom - m_barH};
 	int rows = RcH(m_rcInner) / m_rowHeight;
 	int h = r.bottom - r.top;
 	unsigned count = (unsigned)m_items.size();
@@ -1187,8 +1215,8 @@ void CListBox::DrawScrollBar(HDC dc, bool a, bool b)   // 0x504e70 (equivalent r
 	}
 	r.bottom = r.top + h;
 	m_rcThumb = r;
-	m_rcBelow = RECT{r.left, r.bottom, r.right, m_rc.bottom - 0x17};
-	m_rcAbove = RECT{r.left, m_rc.top + 0x17, r.right, r.top};
+	m_rcBelow = RECT{r.left, r.bottom, r.right, m_rc.bottom - m_barH};
+	m_rcAbove = RECT{r.left, m_rc.top + m_barH, r.right, r.top};
 	HPEN p1, p2, p3, p4, p5;
 	if (b) {
 		p5 = CreatePen(PS_SOLID, 1, 0x131);
@@ -1253,9 +1281,9 @@ void CListBox::DrawScrollBar(HDC dc, bool a, bool b)   // 0x504e70 (equivalent r
 
 int CListBox::HitTestPart(const POINT &pt)   // 0x5052f0
 {
-	RECT r{m_rc.right - 0x17, m_rc.top, m_rc.right, m_rc.top + 0x17};
+	RECT r{m_rc.right - m_barW, m_rc.top, m_rc.right, m_rc.top + m_barH};
 	if (PtInRect(&r, pt)) return -2;
-	r = RECT{m_rc.right - 0x17, m_rc.bottom - 0x17, m_rc.right, m_rc.bottom};
+	r = RECT{m_rc.right - m_barW, m_rc.bottom - m_barH, m_rc.right, m_rc.bottom};
 	if (PtInRect(&r, pt)) return -3;
 	if (PtInRect(&m_rcThumb, pt)) return -4;
 	if (PtInRect(&m_rcAbove, pt)) return -5;
@@ -1335,14 +1363,24 @@ void CListBox::ScrollToHover()   // 0x5055b0: the hot row becomes the top one; n
 
 void CListBox::DragThumb(const POINT &pt)   // 0x506ae0 (the exe divides with the x87's 53 bits: double)
 {
-	int lo = m_rc.top + 0x17, hi = m_rcThumb.top - m_rcThumb.bottom + m_rc.bottom - 0x17, v = pt.y - m_drag.y;
+	int lo = m_rc.top + m_barH, hi = m_rcThumb.top - m_rcThumb.bottom + m_rc.bottom - m_barH, v = pt.y - m_drag.y;
 	if (v < lo) v = lo;
 	else if (v > hi) v = hi;
 	int rows = m_rowHeight ? RcH(m_rcInner) / m_rowHeight : 0;
 	double d = (double)(uint32_t)((uint32_t)m_items.size() - (uint32_t)rows);
-	d = d == 0 ? 1 : (double)(m_rcThumb.top - m_rcThumb.bottom - m_rc.top + m_rc.bottom - 0x2e) / d;
+	d = d == 0 ? 1 : (double)(m_rcThumb.top - m_rcThumb.bottom - m_rc.top + m_rc.bottom - 2 * m_barH) / d;
 	// PORT: a thumb as long as its track (d = 0) gave a division by zero; the list stays where it is
-	if (d != 0) m_top = (unsigned)(int)((double)(v - m_rc.top - 0x17) / d + 0.5);
+	if (d != 0) m_top = (unsigned)(int)((double)(v - m_rc.top - m_barH) / d + 0.5);
+	InvalidateRect(ScreenWnd(m_nScreenId), &m_rc, 0);
+}
+
+// PORT (LST1): a finger's swipe (pb/list_swipe.h)
+int CListBox::TopRow() const { return (int)std::distance(m_items.begin(), m_items.lower_bound(m_top)); }
+int CListBox::LastTopRow() const { return m_rowHeight ? std::max(0, (int)m_items.size() - RcH(m_rcInner) / m_rowHeight) : 0; }
+void CListBox::ShowFromRow(int row)
+{
+	if (row < 0 || row >= (int)m_items.size()) return;
+	m_top = std::next(m_items.begin(), row)->first;
 	InvalidateRect(ScreenWnd(m_nScreenId), &m_rc, 0);
 }
 

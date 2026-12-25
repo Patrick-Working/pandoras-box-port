@@ -5,6 +5,7 @@
 // The keys were read out of the port's code of each type (the addresses stand there); tests/wide_suite.py proves each of them against the
 // same key, right click, wheel or button pressed by the test's script.
 #include "pb/findfill.h"
+#include "pb/focuspoint.h"
 #include "pb/game_state.h"
 #include "pb/housing.h"
 #include "pb/story.h"
@@ -18,8 +19,10 @@
 #include "pb/outerlayer.h"
 #include "pb/overlap.h"
 #include "pb/puzzle.h"
+#include "pb/rotascope.h"
 #include "pb/strings.h"
 #include "pb/ui.h"
+#include "pb/wide_frames.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -266,14 +269,135 @@ int DragLift(double zoom)
 {
 	constexpr int kFinger = 64;                                // frame pixels: about 7 mm on a phone (a guess: no finger has tried it)
 	if (!PuzzleTakesInput()) return 0;
-	if (OverlapHolds()) return (int)((kFinger - 16) / zoom) + over::G().state->cell * over::G().state->held.h / 2;   // (its middle hangs on the pointer, not the point that was taken)
+	if (OverlapHolds()) return kFinger - 16 + (int)(over::G().state->cell * over::G().state->held.h / 2 * zoom);   // (its middle hangs on the pointer, not the point that was taken)
 	bool drags = false;
 	if (ol::OuterLayerObject *o = OuterLayer()) drags = o->m_sel >= 0 && GetCapture() == o->m_hwndPuzzle;
 	else if (js::JesseStripsObject *j = Strips()) drags = j->m_dragging;
 	else if (lb::LensBenderObject *l = lb::Live()) drags = l->m_drag.dragging;
 	else if (il::InterlockObject *i = il::Live()) drags = i->m_dragging;
 	else if (LambChopsObject *s = LiveLambChops()) drags = s->GetBoard() && s->GetBoard()->selected && s->GetBoard()->downOnBoard;
-	return drags ? (int)(kFinger / zoom) : 0;
+	return drags ? kFinger : 0;
+}
+
+bool FieldOf(Field &f)
+{
+	CBasePuzzle *p = dynamic_cast<CBasePuzzle *>(PG().puzzle.get());
+	RECT w;
+	if (!p || !p->m_hwndPuzzle || !GetWindowRect(p->m_hwndPuzzle, &w)) return false;
+	RECT r{0, 0, w.right - w.left, w.bottom - w.top};
+	if (over::Live() == p && over::G().stacks) r.left = over::G().stacks->m_rc.right;
+	else if (ol::OuterLayerObject *o = dynamic_cast<ol::OuterLayerObject *>(p)) r = o->RegionRect(1);
+	else if (dynamic_cast<js::JesseStripsObject *>(p)) r.top = js::kTabsBottom;
+	else if (dynamic_cast<ff::FindFillObject *>(p)) r.left = ff::kTraysWidth;
+	f = Field{(int)(w.left + r.left), (int)(w.top + r.top), (int)std::min(w.right, w.left + r.right), (int)std::min(w.bottom, w.top + r.bottom), (int)w.left, (int)w.top, (int)w.right, (int)w.bottom};
+	return f.right - f.left >= 100 && f.bottom - f.top >= 100;
+}
+
+bool NothingToTake(int x, int y, bool scan)
+{
+	CBasePuzzle *p = dynamic_cast<CBasePuzzle *>(PG().puzzle.get());
+	RECT w;
+	if (!p || !p->m_hwndPuzzle || !GetWindowRect(p->m_hwndPuzzle, &w)) return false;
+	const POINT q{x - w.left, y - w.top};
+	if (over::Live() == p) return !OverlapHolds();                                  // (what lies in the picture stays there: only the stacks give pieces)
+	if (ol::OuterLayerObject *o = dynamic_cast<ol::OuterLayerObject *>(p)) {
+		POINT v{0, 0}, c{0, 0};
+		int hit = -1;
+		if (o->m_floating.Back() >= 0 || o->RegionHit(q) != 1) return false;
+		o->RegionToLocal(q, v, 1);
+		unsigned short n = 0;
+		if (o->m_warp.GetArrow(v, &n) && (short)n > 0) return true;                  // (a click)
+		return !(o->m_warp.GetCell(v, c) && o->ManipHitTest(c.x, c.y, &hit) && hit >= 0);
+	}
+	if (js::JesseStripsObject *j = dynamic_cast<js::JesseStripsObject *>(p)) {
+		const js::Cell c = j->CellFromPoint(q.x, q.y);
+		return !j->m_dragging && (c.x < 0 || c.y < 0 || c.x >= 45 || c.y >= 45 || j->Stack(j->m_tray, c.x, c.y).empty());
+	}
+	if (dynamic_cast<ff::FindFillObject *>(p)) return !scan;
+	if (dynamic_cast<ih::ImageHoleObject *>(p) || (rota::Live() && (CBasePuzzle *)rota::Live() == p)) return true;
+	if (focus::Live() && (CBasePuzzle *)focus::Live() == p) {
+		focus::Globals &g = focus::G();
+		if (g.selected) return false;
+		for (int i = 0; i < g.rec.count; i++)                                       // (PieceAt, without its note of the place)
+			if (q.x >= g.P(i)->x && q.x < g.P(i)->w + g.P(i)->x && q.y >= g.P(i)->y && q.y < g.P(i)->h + g.P(i)->y) return false;
+		return true;
+	}
+	if (LambChopsObject *s = dynamic_cast<LambChopsObject *>(p)) {
+		if (!s->GetBoard()) return false;
+		float fx = 0, fy = 0;
+		slices::Board::WindowFractions(q.x, q.y, w.right - w.left, w.bottom - w.top, fx, fy);
+		return !s->GetBoard()->dragging && !s->GetBoard()->PickAt(fx, fy);
+	}
+	if (lb::LensBenderObject *l = dynamic_cast<lb::LensBenderObject *>(p)) {
+		const int k = l->HitTestSlot(q);
+		return !l->m_drag.dragging && (k < 0 || k == 6 || !l->m_slots[k].HitTest(q));   // (6: the picture in the middle, what was attached stays)
+	}
+	if (il::InterlockObject *i = dynamic_cast<il::InterlockObject *>(p)) return !i->m_dragging && !i->PieceUnder(il::Pt{q.x, q.y});
+	return false;
+}
+
+bool CarriedNow(Carried &c)
+{
+	Field f;
+	if (!FieldOf(f)) return false;
+	const int W = f.winRight - f.winLeft, H = f.winBottom - f.winTop;
+	const Surface *piece = nullptr;
+	Surface *under = nullptr, *mask = nullptr;
+	RECT b{0, 0, 0, 0};
+	int sx = 0, sy = 0;
+	const bool hangs = OverlapHolds();
+	if (hangs) {
+		over::Globals &g = over::G();
+		if (!g.root || !g.fish || !g.fish->m_showCursor) return false;
+		b = RECT{g.cursorPos.x, g.cursorPos.y, g.cursorPos.x + g.state->cell * 2, g.cursorPos.y + g.state->cell * 2};
+		c.atX = g.lastPt.x;
+		c.atY = g.lastPt.y;
+		piece = &g.state->cursor;
+	} else if (ol::OuterLayerObject *o = OuterLayer()) {
+		const int i = o->m_floating.Back();
+		if (i < 0 || (size_t)i >= o->m_pieces.size()) return false;
+		ol::Piece &p = o->m_pieces[(size_t)i];
+		if (!p.sVisible || !p.surf.HasPixels()) return false;
+		b = p.Rect();
+		c.atX = b.left + o->m_dragGrab.x;
+		c.atY = b.top + o->m_dragGrab.y;
+		piece = &p.surf;
+		if (p.surf.HasMask()) mask = p.surf.Mask();
+		under = &o->m_work;
+	} else {
+		return false;
+	}
+	c.atX += f.winLeft;
+	c.atY += f.winTop;
+	RECT v{std::max<int>(b.left, 0), std::max<int>(b.top, 0), std::min<int>(b.right, W), std::min<int>(b.bottom, H)};
+	sx = (int)(v.left - b.left);
+	sy = (int)(v.top - b.top);
+	c.w = (int)(v.right - v.left);
+	c.h = (int)(v.bottom - v.top);
+	if (c.w < 1 || c.h < 1 || !piece->HasPixels() || sx + c.w > piece->Width() || sy + c.h > piece->Height()) return false;
+	if (!under) {                                              // (Overlap draws the piece last, over everything: the same once more without it)
+		static Surface bare;
+		over::Globals &g = over::G();
+		if ((bare.Width() != W || bare.Height() != H) && !bare.Create(W, H, 16)) return false;
+		g.fish->SetShowCursor(false);
+		g.root->Draw(&bare, &v);
+		g.fish->SetShowCursor(true);
+		under = &bare;
+	}
+	if (v.right > under->Width() || v.bottom > under->Height()) return false;
+	c.x = f.winLeft + (int)v.left;
+	c.y = f.winTop + (int)v.top;
+	c.piece.resize((size_t)c.w * (size_t)c.h);
+	c.under.resize(c.piece.size());
+	size_t n = 0;
+	for (int y = 0; y < c.h; y++)
+		for (int x = 0; x < c.w; x++, n++) {
+			const uint16_t q = (uint16_t)(piece->RawPixel((uint32_t)(sx + x), sy + y) & 0x7fff);
+			const bool none = mask ? mask->RawPixel((uint32_t)(sx + x), sy + y) != 0 : hangs && q == 0x7c1f;
+			c.piece[n] = none ? 0x8000 : q;
+			c.under[n] = (uint16_t)(under->RawPixel((uint32_t)(v.left + x), (int)v.top + y) & 0x7fff);
+		}
+	return true;
 }
 
 bool AimsFirst() { return FindFill() != nullptr; }
@@ -508,15 +632,20 @@ void PicturesShown(ShownPictures &out)
 	CScreen *n = FW().Current();
 	if (!FW().mainWnd || !n) return;
 	n->Shown(out);
+	int layer = 0;
 	for (CScrDialog *d : FW().modal) {
 		RECT r;
+		layer++;
 		if (!d || d->m_screenId == -1 || !d->m_hWnd || !GetWindowRect(d->m_hWnd, &r)) continue;
 		const size_t from = out.size();
 		d->Shown(out);
 		for (size_t i = from; i < out.size(); i++) {            // from the box's own pixels to the frame's, and nothing beside the box
 			ShownPicture &p = out[i];
+			p.layer = layer;
 			p.x += r.left;
 			p.y += r.top;
+			p.ax += r.left;
+			p.ay += r.top;
 			p.clip = RECT{std::max(p.clip.left + r.left, r.left), std::max(p.clip.top + r.top, r.top), std::min(p.clip.right + r.left, r.right), std::min(p.clip.bottom + r.top, r.bottom)};
 		}
 	}
@@ -639,8 +768,18 @@ void ReadGame(State &s, bool magnifierOn)
 		if (helpers) add(s.play, Cmd::Free, Sign::Hint, "Free Puzzle", 0x132, -1, PG().puzzle && Button(0x132), false, "");
 	}
 	if (CanRemove()) add(s.play, Cmd::Remove, Sign::Remove, "Remove Player", 0, 0, true, false, "Remove the player whose name is chosen. The game asks first.");
+	if (f.current == 100 && g_wideScreens) {                    // UIX1: the five on the wood. The game's own ones stand small under the covers (CMainScreen::WideEnter)
+		static const Cmd five[5] = {Cmd::Tutorial, Cmd::Gallery, Cmd::PuzzlesOnly, Cmd::Options, Cmd::Load};
+		for (unsigned k = 0; k < 5; k++)
+			if (CButton *b = Any(0x66 + k))
+				if (Item *i = add(s.play, five[k], Sign::Menu, "", 0, b->m_nId, !b->f2dd, false, "")) {
+					i->word = LangString(b->m_def.labelId);
+					i->hot = b->m_bHover && f.modal.empty();
+				}
+	}
 	if (!puzzle || !PG().puzzle) return;
-	add(s.nav, Cmd::Magnifier, Sign::Zoom, "Magnifier", 0, 0, true, magnifierOn, "Show the part under your finger enlarged.");   // in every puzzle (the owner, 2026-12-24)
+	// in every puzzle, but not where the press itself plays and nothing is aimed or carried: Image Hole, Rotascope (the owner, 2026-12-24)
+	if (PG().typeIndex != 0 && PG().typeIndex != 2) add(s.nav, Cmd::Magnifier, Sign::Zoom, "Magnifier", 0, 0, true, magnifierOn, "Show the part under your finger enlarged.");
 	auto play = [&](Cmd c, Sign g, const char *label, int face, int id, bool usable, bool lit = false, const char *hint = "") { return add(s.play, c, g, label, face, id, usable, lit, hint); };
 	auto turned = [&](const char *hint, int face, bool usable) {   // the turn the other way: the game's own picture with its sign mirrored
 		if (!s.play.empty() && s.play.back().cmd == Cmd::Rotate)
@@ -680,6 +819,7 @@ void ReadGame(State &s, bool magnifierOn)
 		play(Cmd::Green, Sign::Green, "Green", 0x3332, -1, on, t == 4);
 		play(Cmd::Eraser, Sign::Eraser, "Erase", 0x3333, -1, on, t == 0);
 		play(Cmd::ClearAll, Sign::Remove, "Clear All", 0x3334, -1, on && Button(0x3334));
+		play(Cmd::Undo, Sign::Undo, "Undo", 0, 0, on && ff::Live()->CanTakeBack(), false, "Take back the last fill, erase or Clear All.");   // (the owner, 2026-12-24)
 	} else if (PG().typeIndex == 0) {
 		auto speed = [&](Cmd c, Sign g, const char *label, int id) { play(c, g, label, id, -1, Takes((unsigned)id), Any((unsigned)id) && Any((unsigned)id)->f2da); };
 		speed(Cmd::Slow, Sign::Slow, "Slow", 0xa28);
@@ -690,6 +830,9 @@ void ReadGame(State &s, bool magnifierOn)
 		play(Cmd::Grid, Sign::Grid, "Grid", (int)GridId(), -1, Takes(GridId()), Any(GridId()) && Any(GridId())->f2da);
 	}
 }
+
+void TakeBack() { if (ff::FindFillObject *o = FindFill()) o->TakeBack(); }
+void KeepUndo() { ff::g_keepUndo = true; }
 
 std::vector<Step> StepsOf(Cmd c)
 {
@@ -708,6 +851,9 @@ std::vector<Step> StepsOf(Cmd c)
 	switch (c) {
 	case Cmd::Menu: case Cmd::Back: case Cmd::Help: Click(v, Nav(c)); return v;
 	case Cmd::Pause: if (PG().puzzle) Click(v, Button(0x12f)); return v;
+	case Cmd::Tutorial: case Cmd::Gallery: case Cmd::PuzzlesOnly: case Cmd::Options: case Cmd::Load:
+		if (FW().current == 100) Click(v, Button(0x66 + (unsigned)c - (unsigned)Cmd::Tutorial));
+		return v;
 	case Cmd::Hint: if (PG().puzzle) Click(v, Button(0x133)); return v;
 	case Cmd::Restart: if (PG().puzzle) Click(v, Button(0x130)); return v;
 	case Cmd::Free: if (PG().puzzle) Click(v, Button(0x132)); return v;
@@ -724,6 +870,7 @@ std::vector<Step> StepsOf(Cmd c)
 	}
 	case Cmd::Animate: if (Takes(AnimateId())) Click(v, Button(AnimateId())); return v;
 	case Cmd::ClearAll: if (FindFill()) Click(v, Button(0x3334)); return v;
+	case Cmd::Undo: if (FindFill() && FindFill()->CanTakeBack()) v.push_back(Step{Step::TakeBack, 0, 0, 0}); return v;
 	case Cmd::ViewLeft: case Cmd::ViewRight:                   // the two view buttons' own arithmetic (OuterLayer v20 0x46c1c0) as the keys 1 .. 4
 		if (ol::OuterLayerObject *o = OuterLayer()) Key(v, '0' + (unsigned)(c == Cmd::ViewLeft ? (o->m_nCamera + 2) % 4 + 1 : o->m_nCamera % 4 + 1));
 		return v;

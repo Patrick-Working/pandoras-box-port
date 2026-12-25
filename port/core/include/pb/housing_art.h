@@ -30,7 +30,7 @@ struct Picture {
 };
 
 // What is engraved on a button
-enum class Sign { Cw, Ccw, FlipH, FlipV, Zoom, Back, Menu, Help, Left, Right, Grid, Slow, Normal, Remove, Blue, Yellow, Red, Green, Eraser, Pause, Hint };   // drawn: where the game's own picture is missing
+enum class Sign { Cw, Ccw, FlipH, FlipV, Zoom, Back, Menu, Help, Left, Right, Grid, Slow, Normal, Remove, Blue, Yellow, Red, Green, Eraser, Undo, Pause, Hint };   // drawn: where the game's own picture is missing
 enum class Look { Normal, Pressed, Lit };                // Lit = the tool in use
 
 constexpr double kUnitsHigh = 600.0;                     // the game's height; all housing measures are in these units
@@ -59,7 +59,7 @@ public:
 	// door is wide enough: HasPlate). Empty for a size below 1 pixel.
 	// RAILS: what the game's picture has at its edges now, so that the join does not show: 0 the rails of the main menu and the puzzles,
 	// 1 those of the map, the city, Puzzles Only and the gallery (other wood at the bottom), 2 none (the book, the movie): a deep shadow
-	Picture Panel(bool left, double units, int pxW, int pxH, bool plate, int rails = 0) const;
+	Picture Panel(bool left, double units, int pxW, int pxH, bool plate, int rails = 0, double postWidth = kPost) const;   // (UIX1: POSTWIDTH 0 .. kPost: only so much of the post at the edge)
 	static bool HasPlate(double units) { return units - kPost > 150.0; }
 	static double PlateWidth(double units);              // units (0 = no plate); the plate is centred on the door, from kPlateTop down
 
@@ -86,6 +86,8 @@ public:
 	// FaceBox drawn pxW x pxH, FacePad(pxH) larger on every side for the shadow. MIRROR: the sign the other way round, the light as it was.
 	// GREY: half see-through, as the game shows a button that cannot be used
 	Picture Face(int key, int state, int pxW, int pxH, bool grey, bool mirror) const;
+	// UIX1: the bare copper plate PXW x PXH at any length: enlarged evenly, its middle cut; ENDS: with the two handles
+	Picture Bar(int state, int pxW, int pxH, bool grey, bool ends) const;
 	static int FacePad(int pxH) { return pxH / 7 + 1; }
 
 	// text in the game's font, SIZE pixels per em, smooth at every size whatever the game's own text look is
@@ -95,6 +97,7 @@ public:
 	static std::vector<std::string> Wrap(const std::string &s, double size, double width);
 
 private:
+	Picture Draw(int key, int state, int pxW, int pxH, bool grey, bool mirror, int wide, bool ends) const;
 	struct Rgb;                                          // a picture in floats (three channels)
 	static bool Fetch(Rgb &out, const char *name, Directory *dir, int minW, int minH);
 	static Rgb Crop(const Rgb &s, int x0, int y0, int x1, int y1);

@@ -1,6 +1,7 @@
 // ui_framework.cpp -- pb/ui.h: the screen framework (TU 114 src_tu/tu114_screen.cpp), the status line (TU 116), the
 // string / font helpers (MakeFontFromStrings 0x415ef0, TU 6), the silent sound facade and the settings file.
 #include "pb/ui.h"
+#include "pb/wide_frames.h"
 #include "pb/evlog.h"
 #include "pb/media.h"
 #include "pb/os_files.h"
@@ -669,10 +670,12 @@ bool CScreen::Enter(HWND h, Surface *back)   // 0x4fb0f0
 		CScreenObject *o = f.Obj(id);
 		if (o && !o->Init(m_nId, m_surf90)) return false;
 	}
+	f.opening = true;
 	for (unsigned id : m_vec0c) {
 		CScreenObject *o = f.Obj(id);
 		if (o && o->CanTabTo() && SetFocusObject((int)id)) break;
 	}
+	f.opening = false;
 	OnEntered();
 	m_f98 = false;
 	m_f99 = true;
@@ -692,6 +695,8 @@ bool CScreen::Leave(int next)   // 0x4fb380
 	ReleaseCapture();
 	m_f99 = false;
 	m_surf88.Destroy();
+	m_pieces.clear();
+	m_disc = Surface();
 	for (unsigned id : m_vec0c) {
 		CScreenObject *o = FW().Obj(id);
 		if (o && !o->Exit()) return false;
@@ -717,7 +722,7 @@ bool CScreen::Paint(const PAINTSTRUCT &ps)   // 0x4fb410
 bool StatusBarInit()   // 0x4fedc0
 {
 	ScreenFramework &f = FW();
-	f.statusFont = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -14);
+	f.statusFont = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, g_wideScreens ? -16 : -14);   // (PORT, UIX4: the rail is 18 high, letters of 18 would touch its edges)
 	f.statusRect = RECT{10, 0x246, 800, 600};
 	return true;
 }
@@ -804,7 +809,8 @@ static LRESULT ScrDialogWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)   // 0x4
 void CScreen::Shown(ShownPictures &o) const   // PORT (HDG1)
 {
 	if (!m_f99) return;
-	AddShown(o, m_surf88, 0, 0);
+	if (m_pieces.empty()) AddShown(o, m_surf88, 0, 0);
+	else wideframes::AddPieces(o, m_pieces, m_surf88, 0, 0, false);
 	for (unsigned id : m_vec0c)
 		if (const CScreenObject *p = FW().Obj(id)) p->Shown(o);
 }
@@ -816,6 +822,11 @@ void CScrDialog::Shown(ShownPictures &o) const   // PORT (HDG1)
 
 void CMessageDialog::Shown(ShownPictures &o) const   // PORT (HDG1): as PaintDlg 0x4f4e30
 {
+	if (!m_widePieces.empty()) {
+		wideframes::AddPieces(o, m_widePieces, m_wide, 0, 0, false);
+		CScrDialog::Shown(o);
+		return;
+	}
 	AddShown(o, m_top, 0, 0);
 	for (int i = 0, y = m_top.Height(); i < (int)m_rows; i++, y += m_left.Height()) {
 		AddShown(o, m_left, 0, y);
@@ -855,6 +866,7 @@ bool CScrDialog::OnCreate(HWND h, RECT rc)   // 0x4f4070
 	m14.Create(20, 20, 16);
 	content->m_f98 = false;
 	if (!content->Enter(h, &m14)) return false;
+	if (g_wideScreens) Wider(*content);
 	m_hWnd = h;
 	if (rc.right - rc.left == 0 || rc.bottom - rc.top == 0)
 		rc = RECT{0, 0, content->m_surf88.Width(), content->m_surf88.Height()};
@@ -945,6 +957,39 @@ bool CScrDialog::PaintDlg(const PAINTSTRUCT &ps)   // 0x4f4800
 	return true;
 }
 
+int g_backPlant = 0;
+
+CButton *BackButton(const CScrDialog &d)
+{
+	CScreen *s = FW().Scr(d.m_screenId);
+	if (!s) return nullptr;
+	if (g_backPlant == 1)
+		for (int i : s->m_vec0c)
+			if (auto *b = dynamic_cast<CButton *>(FW().Obj(i)); b && b->m_bShown) return b;
+	auto lower = [](std::string t) { for (char &c : t) c = (char)std::tolower((unsigned char)c); return t; };
+	for (const char *word : {"cancel", "no", "stay", "ok", "continue"})
+		for (size_t i = s->m_vec0c.size(); i-- > 0;) {
+			auto *b = dynamic_cast<CButton *>(FW().Obj(s->m_vec0c[i]));
+			if (b && b->m_bShown && !b->f2dd && (lower(b->m_label) == word || lower(b->m_caption) == word || lower(b->m_status) == word)) return b;
+		}
+	for (unsigned id : {0x83u, 0x4b9u, 0x4bau})                  // (a solved puzzle, Credits, About: whatever their words are)
+		for (int i : s->m_vec0c)
+			if (auto *b = dynamic_cast<CButton *>(FW().Obj(i)); b && (unsigned)i == id && b->m_bShown && !b->f2dd) return b;
+	return nullptr;
+}
+
+bool BackKey()
+{
+	if (FW().modal.empty() || FW().modal.back()->m_screenId == -1) return false;
+	PostMessageA(FW().modal.back()->m_hWnd, PB_WM_BACK, 0, 0);
+	return true;
+}
+
+void PressBack(const CScrDialog &d)                             // (a box without such a button: it is not to be left)
+{
+	if (CButton *b = BackButton(d)) b->Fire();
+}
+
 int CScrDialog::DoModal()   // 0x4f4460: its own Peek loop until 0x8066; Esc is re-posted to the main window as SC_CLOSE
 {
 	ScreenFramework &f = FW();
@@ -955,8 +1000,10 @@ int CScrDialog::DoModal()   // 0x4f4460: its own Peek loop until 0x8066; Esc is 
 	InvalidateRect(m_hWnd, nullptr, 0);
 	ReleaseCapture();
 	if (content) {
+		f.opening = true;
 		content->SetFocusObject(-1);
 		content->SetFocusObject(prev);
+		f.opening = false;
 	}
 	ShowCursor(1);
 	MSG msg;
@@ -972,6 +1019,9 @@ int CScrDialog::DoModal()   // 0x4f4460: its own Peek loop until 0x8066; Esc is 
 			case WM_KEYDOWN:
 				if (msg.wParam != VK_ESCAPE) DispatchMessageA(&msg);
 				else if (!OnEscape()) PostMessageA(f.mainWnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+				break;
+			case PB_WM_BACK:                                         // PORT (LST2)
+				PressBack(*this);
 				break;
 			case PB_WM_ENDMODAL:
 				fc = (int)msg.wParam;
@@ -1152,6 +1202,37 @@ HWND CMessageDialog::Create(RECT rc)   // 0x4f6060
 	m_top.Load("dia_top.bmp", dir, 0, 0, 1);
 	m_bottom.Load("dia_btm.bmp", dir, 0, 0, 1);
 	m_rows = 1;
+	if (g_wideScreens) {                                        // PORT (UIX1): letters of 22, the box as high as they need
+		constexpr int pad = 24;
+		int inner = 48;
+		if (!m_text.empty()) {
+			HDC dc = CreateSurfaceDC(f.back);
+			m_font = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -kWideEm);
+			m_layout.SetFonts(m_font, nullptr);
+			m_layout.SetText(m_text);
+			const int room = kWideW - 2 * kWideSide - 40;
+			m_layout.Wrap(dc, room);
+			// lines of about one length, no single word on the last one: as narrow as the same number of lines allows
+			const size_t lines = m_layout.Lines().size();
+			int narrow = room;
+			while (lines > 1 && narrow > room / 2 && (m_layout.Wrap(dc, narrow - 12), m_layout.Lines().size() == lines)) narrow -= 12;
+			m_layout.Wrap(dc, narrow);
+			DeleteDC(dc);
+			const int caps = (int)(kWideEm * wideframes::kCapital + .5);
+			int n = (int)m_layout.Lines().size();
+			while (n > 1 && m_layout.Lines()[(size_t)n - 1].Len() <= 1) n--;   // (empty lines at the end)
+			m_lineStep = m_layout.LineHeight() + 5;
+			inner = std::max(inner, m_lineStep * (n - 1) + caps + 2 * pad);
+			m_firstLine = kWideTop + (inner - m_lineStep * (n - 1) - caps) / 2 + caps;
+		}
+		if (WideFrame(inner)) {
+			CScrDialog::Create(RECT{0, 0, m_wide.Width(), m_wide.Height()});
+			LayoutButtons();
+			return m_hWnd;
+		}
+		if (m_font) DeleteObject(m_font);
+		m_font = nullptr;
+	}
 	unsigned lh = (unsigned)std::max(1, m_left.Height());   // PORT: a missing frame bitmap divided by zero
 	if (!m_text.empty()) {
 		HDC dc = CreateSurfaceDC(f.back);
@@ -1188,6 +1269,25 @@ bool CMessageDialog::PaintDlg(const PAINTSTRUCT &ps)   // 0x4f4e30 (equivalent r
 {
 	CScreen *content = FW().Scr(m_screenId);
 	if (!content || content->m_busy) return false;
+	if (m_wide.HasPixels()) {                                   // PORT (UIX1)
+		m14.BitBlt(0, 0, m_wide.Width(), m_wide.Height(), &m_wide, 0, 0, kRopSrcCopy);
+		if (!m_text.empty()) {
+			HDC dc = CreateSurfaceDC(m14);
+			SetTextAlign(dc, m_leftAlign ? 0x18 : 0x1e);
+			SetTextColor(dc, 0xf3f);
+			SetBkColor(dc, 0);
+			SetBkMode(dc, TRANSPARENT);
+			HGDIOBJ old = SelectObject(dc, (HGDIOBJ)m_font);
+			int y = m_firstLine;
+			for (const TlLine &l : m_layout.Lines()) {
+				if (l.Len() != 1) TextOutA(dc, m_leftAlign ? kWideSide + 20 : kWideW / 2, y, m_text.data() + l.first, l.Len());
+				y += m_lineStep;
+			}
+			SelectObject(dc, old);
+			DeleteDC(dc);
+		}
+		return CScrDialog::PaintDlg(ps);
+	}
 	m14.Clear(0x2d85dd);
 	m14.BitBlt(0, 0, m_top.Width(), m_top.Height(), &m_top, 0, 0, kRopSrcCopy);
 	int y = m_top.Height();
@@ -1216,6 +1316,49 @@ bool CMessageDialog::PaintDlg(const PAINTSTRUCT &ps)   // 0x4f4e30 (equivalent r
 	return CScrDialog::PaintDlg(ps);
 }
 
+bool CMessageDialog::WideFrame(int inner)   // PORT (UIX1)
+{
+	const double z = kWideZoom;
+	const int h = kWideTop + inner + kWideFoot, foot = kWideTop + inner;
+	if (!m_tileDisc.HasPixels()) m_tileDisc.Load("gldt458.bmp", FW().ScreensDir(), 0, 0, 1);   // (the leather of the help box; the disc's own box is one flat colour here)
+	if (m_tileDisc.HasPixels()) m_tileDisc.SetBitDepth(16);
+	for (Surface *s : {&m_tileDisc, &m_left, &m_right, &m_top, &m_bottom}) if (!s->HasPixels()) return false;
+	const RECT all{0, 0, kWideW, h}, field{0, kWideTop, kWideW, foot};
+	auto part = [&](const Surface &s, int x, int y, const RECT &c) { wideframes::Piece(m_widePieces, s, RECT{0, 0, s.Width(), s.Height()}, x, y, c, z); };
+	m_widePieces.clear();
+	for (int y = kWideTop; y < foot; y += (int)(m_tileDisc.Height() * z)) part(m_tileDisc, kWideSide, y, RECT{kWideSide, kWideTop, kWideW - kWideSide, foot});
+	for (int y = kWideTop; y < foot; y += (int)(m_left.Height() * z)) {
+		part(m_left, 0, y, field);
+		part(m_right, kWideW - kWideSide, y, field);
+	}
+	part(m_top, 0, 0, RECT{0, 0, kWideW, kWideTop});
+	wideframes::Folded(m_widePieces, m_bottom, 0, foot, z, 43, (kWideFoot - (int)(m_bottom.Height() * z)) / 2, all);   // (its wood higher, for buttons of 48)
+	if (wideframes::Compose(m_wide, kWideW, h, nullptr, m_widePieces)) return true;
+	m_widePieces.clear();
+	m_wide = Surface();
+	return false;
+}
+
+void CMessageDialog::WideButtons(const std::vector<unsigned> &ids, unsigned focus)   // PORT (UIX1): in the middle of the wood, even gaps
+{
+	ScreenFramework &f = FW();
+	CScreen *s = f.Scr(m_screenId);
+	int w = 200, all = 0, n = (int)ids.size();
+	std::vector<int> each;
+	for (unsigned id : ids) {
+		auto *b = dynamic_cast<CButton *>(f.Obj(id));
+		each.push_back(b ? wideframes::ButtonWidth(*b, w) : 0);
+		all += each.back();
+	}
+	const int gap = (kWideW - all) / (n + 1), top = m_wide.Height() - kWideFoot + 13;
+	int x = gap;
+	for (int k = 0; k < n; k++) {
+		if (auto *b = dynamic_cast<CButton *>(f.Obj(ids[(size_t)k]))) wideframes::LargerButton(*b, RECT{x, top, x + each[(size_t)k], top + wideframes::kButtonH});
+		x += each[(size_t)k] + gap;
+	}
+	s->SetFocusObject((int)focus);
+}
+
 void CMessageDialog::LayoutButtons()   // 0x4f50a0
 {
 	ScreenFramework &f = FW();
@@ -1236,6 +1379,16 @@ void CMessageDialog::LayoutButtons()   // 0x4f50a0
 	};
 	auto W = [](CButton *b) { return b ? b->GetRect()->right - b->GetRect()->left : 0; };
 	int t = m_type;
+	if (m_wide.HasPixels()) {                                   // PORT (UIX1): the same buttons for each type
+		const std::vector<unsigned> ids = t == (int)0x80000000 ? std::vector<unsigned>{0x4bb, 0x4bc} : t == 4 ? std::vector<unsigned>{0x4b1, 0x4b2} : t == 0x10000000 ? std::vector<unsigned>{0x4b4, 0x4b5} :
+			t == 0x20000000 ? std::vector<unsigned>{0x4b6, 0x4b5} : t == 0 ? std::vector<unsigned>{0x4b0} : t == 6 ? std::vector<unsigned>{0x4b3} : t == 0x40000000 ? std::vector<unsigned>{0x4b8} :
+			t == 3 ? std::vector<unsigned>{0x4b1, 0x4b2, 0x4b3} : std::vector<unsigned>{};
+		if (ids.empty()) return;
+		s->RemoveAllObjectsBut(0x4e2);
+		for (unsigned id : ids) s->AddObject((int)id);
+		WideButtons(ids, t == 3 ? 0x4b3 : ids[0]);
+		return;
+	}
 	unsigned topW = (unsigned)m_top.Width();
 	unsigned a = 0, b2 = 0;
 	if (t == 4 || t == (int)0x80000000 || t == 0x10000000 || t == 0x20000000) {

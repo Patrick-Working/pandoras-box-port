@@ -7,6 +7,7 @@
 #include "pb/game_state.h"
 #include "pb/os_files.h"
 #include "pb/puzzle.h"
+#include "pb/wide_frames.h"
 
 #include <algorithm>
 #include <cmath>
@@ -100,6 +101,7 @@ public:
 		}
 		m_list = dynamic_cast<CListBox *>(f.Obj(0x259));
 		if (!m_list || !m_title || !m_titleShadow) return false;   // PORT: the original crashed on a missing object
+		if (g_wideScreens) WideEnter();
 		m_list->SetItemCallback(ListItemCallback, 0x32, 0x64b0f8);
 		m_list->m_sound = false;
 		if (CButton *w = Btn((unsigned)(m_type + 0x28a))) {
@@ -125,6 +127,12 @@ public:
 		}
 		m_nameA = Txt(0x25f);
 		m_nameB = Txt(0x260);
+		if (g_wideScreens)                                       // (the names in the two fields: their capitals in the middle)
+			for (CText *t : {m_nameA, m_nameB}) if (t) {
+				t->SetFont(MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -wideframes::kTextEm - 1));
+				t->m_rc.bottom = wideframes::BaseLine(kNameMiddle, wideframes::kTextEm + 1) + 5;
+				t->m_rc.top = t->m_rc.bottom - 28;
+			}
 		m_names.clear();
 		m_names.push_back(LangString(0x262));
 		m_names.push_back(LangString(0x263));
@@ -152,6 +160,19 @@ public:
 		RefillList();
 		return true;
 	}
+	// PORT (UIX4, docs/PORT_SIZES.md): the wide view's larger letters, scroll bar and round button. A name too long for its column goes on in a second line;
+	// the times stand further right, where the wood of the larger bar ends
+	static constexpr int kNameMiddle = 68, kTimeA = 590, kTimeB = 730;
+	void WideEnter()
+	{
+		GalleryGlobals &gg = GG();
+		DeleteObject(gg.font);
+		gg.font = MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -wideframes::kTextEm);
+		CListBox &l = *m_list;
+		wideframes::LargerList(l, l.m_rc.bottom - l.m_rc.top, wideframes::kListBar, wideframes::kListArrow);
+		if (CButton *b = Btn(0x25e))
+			wideframes::LargerStrip(*b, (int)(b->m_rc.left + b->m_rc.right) / 2, (int)(b->m_rc.top + b->m_rc.bottom) / 2, 48. / 37);
+	}
 	bool Leave(int next) override   // 0x416e80
 	{
 		CScreen::Leave(next);
@@ -172,8 +193,7 @@ public:
 	void RefillList()   // 0x417910 (equivalent row)
 	{
 		std::string s = LangString((uint32_t)(m_type + 0x28a));
-		if (m_title) m_title->SetText(s);
-		if (m_titleShadow) m_titleShadow->SetText(s);
+		wideframes::TypeLabel(m_title, m_titleShadow, s, RECT{0x11, 0x32, 0xd9, 0x4b});
 		m_list->Clear();
 		unsigned n = 0;
 		for (auto &kv : Levels().puzzles) {
@@ -278,7 +298,12 @@ public:
 		SetTextColor(dc, 0x64b0f8);
 		SetBkMode(dc, TRANSPARENT);
 		// PORT: it ends before the marks and the arrow left of the first time
-		const int room = 0x249 - std::max({gg.faster.Width(), gg.freeMark.Width(), gg.hintMark.Width()}) - 6 - (rc.left + 0x38);
+		const int atA = g_wideScreens ? kTimeA : 0x24e, atB = g_wideScreens ? kTimeB : 0x2be;
+		const int room = atA - 5 - std::max({gg.faster.Width(), gg.freeMark.Width(), gg.hintMark.Width()}) - 6 - (rc.left + 0x38);
+		if (g_wideScreens) {
+			const int to = wideframes::RowText(dc, TitleOf(pzName), rc.left + 0x38, y + 25, room, wideframes::kTextEm, 21);
+			if (g_galleryRowHook) g_galleryRowHook((uint32_t)key, TitleOf(pzName), to);
+		} else {
 		pzName = Fit(dc, TitleOf(pzName), room);
 		if (g_galleryRowHook) {
 			SIZE z{0, 0};
@@ -286,16 +311,18 @@ public:
 			g_galleryRowHook((uint32_t)key, pzName, rc.left + 0x38 + z.cx);
 		}
 		TextOutA(dc, rc.left + 0x38, y + 0xf, pzName.c_str(), (int)pzName.size());
+		}
+		const int line = y + (g_wideScreens ? 25 - 11 : 0xf);
 		SetTextColor(dc, 0x3f9fff);
-		TextOutA(dc, 0x24e, y + 0xf, timeA.c_str(), (int)timeA.size());
+		TextOutA(dc, atA, line, timeA.c_str(), (int)timeA.size());
 		SetTextAlign(dc, TA_RIGHT);
 		SetTextColor(dc, 0x3cff);
-		TextOutA(dc, 0x2be, y + 0xf, timeB.c_str(), (int)timeB.size());
+		TextOutA(dc, atB, line, timeB.c_str(), (int)timeB.size());
 		SelectObject(dc, old);
 		DeleteDC(dc);
 		if (tA != tB && tA != 0.0 && tB != 0.0) {
 			int hh = gg.faster.Height(), yy = y + ((item->second.h - hh) >> 1);
-			int x = tA > tB ? 0x2c3 : 0x249 - gg.faster.Width();
+			int x = tA > tB ? atB + 5 : atA - 5 - gg.faster.Width();
 			dst->BitBlt(x, yy, gg.faster.Width(), hh, &gg.faster, 0, 0, kRopSrcCopy);
 		}
 		auto marker = [&](GameState *gs, int x0, bool left) {
@@ -305,8 +332,8 @@ public:
 			int x = left ? x0 - m->Width() : x0, yy = y + ((item->second.h - m->Height()) >> 1);
 			dst->BitBlt(x, yy, m->Width(), m->Height(), m, 0, 0, kRopSrcCopy);
 		};
-		marker(me->m_gsA, 0x249, true);
-		marker(me->m_gsB, 0x2c3, false);
+		marker(me->m_gsA, atA - 5, true);
+		marker(me->m_gsB, atB + 5, false);
 		return 0;
 	}
 	int m_type = 0;
@@ -362,6 +389,7 @@ public:
 				t->SetText(LangString(0x1f1));
 				t->SetFont(MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -size));
 			}
+		if (g_wideScreens) WideEnter();
 		RefreshButtons();
 		m_busy = false;
 		InvalidateRect(m_hWnd, nullptr, 0);
@@ -384,13 +412,15 @@ public:
 	void Shown(ShownPictures &o) const override   // PORT (HDG1)
 	{
 		if (!m_f99) return;
-		AddShown(o, m_surf88, 0, 0);
+		if (m_pieces.empty()) AddShown(o, m_surf88, 0, 0);
+		else wideframes::AddPieces(o, m_pieces, m_surf88, 0, 0, false);
 		AddShown(o, m_title, 0x8e, 0x19);
 		AddShown(o, m_side, 10, 0x41);
 		AddShown(o, m_pic, 0x292, 0x2b);
 		for (unsigned id : m_vec0c)
 			if (const CScreenObject *p = FW().Obj(id)) p->Shown(o);
 	}
+	void WideEnter() { wideframes::LargerCounters(*this); }      // PORT (UIX4)
 	void RefreshButtons()   // 0x42f210: the twelve lesson buttons (keys 1 .. 12 of the puzzle table)
 	{
 		LevelTables &t = Levels();

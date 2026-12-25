@@ -2,6 +2,7 @@
 // copy / masked-copy templates, the GDI masked composition, RotBlt, TransBlt, BltToDC, BltMaskedXor, ClipSpan.
 #include "pb/surface.h"
 #include "pb/surface_gdi.h"
+#include "pb/text_notes.h"
 
 #include <cstring>
 
@@ -69,6 +70,7 @@ static bool CopyBytes(Surface &dst, int x, int y, int cx, int cy, Surface *src, 
 		s += src->Pitch();
 		d += dst.Pitch();
 	}
+	textnotes::Copied(dst, c.dx, c.dy, c.w, c.h, *src, c.sx, c.sy, false);
 	return true;
 }
 
@@ -122,6 +124,7 @@ static bool MaskCopyBytes(Surface &dst, int x, int y, int cx, int cy, Surface *s
 			s += src->Pitch();
 			d += dst.Pitch();
 		}
+		textnotes::Copied(dst, c.dx, c.dy, c.w, c.h, *src, c.sx, c.sy, true);
 	}
 	return true;
 }

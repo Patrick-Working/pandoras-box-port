@@ -9,6 +9,7 @@
 #define PB_SHARP_VIEW_H
 #include "pb/hdui.h"
 #include "pb/surface.h"
+#include "pb/text_view.h"
 #include "pb/ui.h"
 
 #include <functional>
@@ -36,6 +37,13 @@ public:
 	// SHOWN: the frame's picture as it is shown, kW x kH, X1R5G5B5; PICTURES: what the game says lies there, the lowest first; the layer is made W x H
 	// pixels large. true: the layer changed, in the part CHANGED
 	bool Update(const std::vector<uint16_t> &shown, const ShownPictures &pictures, int W, int H, Rect &changed);
+	// LST2 (pb/text_strip.h): MIDDLE: there the frame shows a scrolled text's ground. Nothing is made for it: GROUND says which
+	// rows of which sharper picture lie there; or it has none, and the layer stays clear there; or neither can be said, then GROUNDIN is empty and the
+	// layer has it, as everywhere. CHANGED: in parts
+	bool Update(const std::vector<uint16_t> &shown, const ShownPictures &pictures, int W, int H, std::vector<Rect> &changed, const Middle &middle);
+	struct Tile { const uint8_t *px; uint64_t id; int x, y, w, h; Rect part; };   // R G B A, opaque; another ID: another picture. X, Y: its place in the output; PART of that
+	const std::vector<Tile> &Ground() const { return m_ground; }
+	const Middle &GroundIn() const { return m_middle; }
 	const Picture &Layer() const { return m_layer; }         // RGBA, alpha 0 = today's picture; empty: nothing known is shown
 	bool Any() const { return m_any; }
 	void Forget() { m_shown.clear(); }                       // the next Update makes the whole layer anew
@@ -45,22 +53,36 @@ public:
 	void Settle();                                           // (tests) waits until none is
 	size_t Kept() const;                                     // bytes held now: drawn, unpacked, old pixels, the layer
 	bool PlantAll = false;                                   // (tests) the layer also where something else is shown
+	bool PlantSeams = false;                                 // (tests) every piece of a picture put together has soft edges
 	bool PlantAside = false;                                 // (tests) the pictures are drawn a little beside their places
 
 private:
 	struct Known;                                            // a picture of the disc that has a sharper one
 	struct Piece { int known = -1, x = 0, y = 0; Rect clip{0, 0, 0, 0}; bool button = false, mask = false;
-		bool operator==(const Piece &o) const { return known == o.known && x == o.x && y == o.y && clip.left == o.clip.left && clip.top == o.clip.top && clip.right == o.clip.right && clip.bottom == o.clip.bottom; } };
-	struct Drawn { int x = 0, y = 0, w = 0, h = 0; uint64_t used = 0; std::vector<uint8_t> px; };   // a piece at the output's size (R G B A), its place there
+		double zoom = 1;                                       // (UIX1: a piece of a larger picture; LOOK: that picture inside CLIP)
+		bool flip = false, ground = false;
+		std::shared_ptr<const std::vector<uint16_t>> look;
+		Rect lookAt{0, 0, 0, 0};                               // what LOOK has the pixels of
+		Rect whole{0, 0, 0, 0};                                // that picture's place: soft edges are its own, none where two of its pieces meet
+		bool operator==(const Piece &o) const { return zoom == o.zoom && flip == o.flip && known == o.known && x == o.x && y == o.y && clip.left == o.clip.left && clip.top == o.clip.top && clip.right == o.clip.right && clip.bottom == o.clip.bottom; } };
+	struct Drawn { int x = 0, y = 0, w = 0, h = 0; uint64_t used = 0, id = 0; bool solid = false; std::vector<uint8_t> px; };   // a piece at the output's size (R G B A), its place there
 	using Key = std::vector<int>;
 	struct Job;
 	struct Shared;                                           // what the thread and this side both use
 	Key KeyOf(const Piece &p) const;
-	int Lookup(const Surface &s, const pbwin::RECT &src);
+	int Lookup(const Surface &s, const pbwin::RECT &src, bool cut = false);
 	int FromPack(int entry);
-	std::vector<Piece> Pieces(const std::vector<uint16_t> &shown, const ShownPictures &pictures);
+	// what was found last time for one of the game's pictures: the same again as long as it is told the same and the frame shows the same in its place
+	struct Told { ShownPicture q; std::shared_ptr<const SurfaceData> s, as; bool has = false; Piece p; std::chrono::steady_clock::time_point asked{}; };
+	std::vector<Told> m_told;
+	std::vector<Piece> Pieces(const std::vector<uint16_t> &shown, const ShownPictures &pictures, const Middle &middle);
 	Job JobOf(const Piece &p) const;
 	const Drawn *DrawnOf(const Piece &p) const;
+	static int Between(int y, int H, int *whole);            // Y of the frame lies so many 600ths below the output's pixel WHOLE
+	void GroundOf(const Middle &middle);
+	bool Nothing(const Middle &middle, const std::vector<uint16_t> &shown) const;
+	const std::vector<uint16_t> &OldOf(const Known &k) const;
+	Rect Zone(const Rect &d, const std::vector<uint16_t> &shown);
 	void Make(const std::vector<Piece> &now);
 	void Throw(const std::vector<Piece> &now);
 	static void Run(Job &j, std::shared_ptr<HdUi::Big> &big, Drawn &d);
@@ -74,11 +96,18 @@ private:
 	std::vector<uint16_t> m_shown;
 	std::vector<uint8_t> m_same;                             // per pixel of the frame: the layer covers it
 	std::vector<Piece> m_pieces;
+	std::vector<const Drawn *> m_piecesDrawn;                // (for the time of one Update)
 	std::map<Key, Drawn> m_drawn;
 	Picture m_layer;
 	int m_W = 0, m_H = 0;
 	uint64_t m_count = 0;
 	bool m_any = false;
+	Middle m_middle;                                         // where the layer is not kept (GROUND lies there)
+	std::vector<Tile> m_ground;
+	uint64_t m_ids = 0;
+	std::shared_ptr<const std::vector<uint16_t>> m_tileLook;
+	std::shared_ptr<const SurfaceData> m_tileOf;
+	int m_tileKnown = -1;
 };
 
 // what lies where in the frame now, the lowest first: the screen's pictures, then those of the open boxes (housing_game.cpp)

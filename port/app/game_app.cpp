@@ -36,7 +36,7 @@ namespace pbapp {
 namespace fs = std::filesystem;
 using namespace pbwin;
 
-const char *const kVersion = "0.5.1";
+const char *const kVersion = "0.5.2";
 
 namespace {
 
@@ -419,9 +419,6 @@ int Play(const Args &a, const Folders &dir, const AppHooks *hooks)
 
 	pb::os::SetRoot("user", dir.user, false);
 	pb::os::SetRoot("data", dir.data, true);
-	// PUN1: the disc's own folder, for EULA.RTF beside DATA. Not marked read-only: the players' folder may lie in it (DATA beside the program),
-	// and a read-only root would lock that too; nothing in the game writes to "disc:"
-	pb::os::SetRoot("disc", dir.data.parent_path(), false);
 	pb::os::SetCurrentRoot("user");
 	auto damaged = [&](const std::string &what) {
 		pbsdl::ShowNotice(kTitle, "The game's files are not complete in\n" + ToUtf8(dir.data) + "\n\n" + what);
@@ -484,6 +481,9 @@ int Play(const Args &a, const Folders &dir, const AppHooks *hooks)
 		[&] { app.SaveForTermination(); });
 	if (pb::font::LoadGameFonts() < 1) return damaged("Missing: the fonts (*.TTF).");
 	if (files.Init(pb::RootConfig{dir.user, dir.data}) != pb::GameFiles::Status::Ok) return damaged("Missing: PANDORA.EXE.");
+	// PUN1: the disc's own folder, for EULA.RTF beside DATA. Not marked read-only: the players' folder may lie in it (DATA beside the program),
+	// and a read-only root would lock that too; nothing in the game writes to "disc:". After Init, which clears all roots (0.5.1 and before: "not found")
+	pb::os::SetRoot("disc", dir.data.parent_path(), false);
 	FinishPack(dir.user);                                       // PACK1: (the program was killed while a pack was being loaded)
 	const std::shared_ptr<pb::housing::HdWork> making = MakeHdWork(dir.user, dir.data, [&files, user = dir.user, b = backend.get()] {   // HDP1
 		std::vector<std::unique_ptr<pb::MultiDirectory>> s;
@@ -505,6 +505,11 @@ int Play(const Args &a, const Folders &dir, const AppHooks *hooks)
 		const bool there = pb::OpenNested(files.Root(), "screens", screens) && !screens.empty();
 		backend->OpenWide(there ? screens.back().get() : nullptr, view.labels, KeepLabels, FindSharp(dir.user), view.hd, KeepHd);
 		backend->TheHousing()->UseWork(making);
+		pb::g_portFacts = [b = backend.get()] {                     // UIX1: OPTIONS, Port Info (a test opens no browser)
+			const pb::housing::Housing *h = b->TheHousing();
+			return pb::PortFacts{kVersion, h->HasSharp() ? h->HdOn() ? "on" : "off" : ""};
+		};
+		if (!hooks) pb::g_openAddress = [](const std::string &at) { if (!SDL_OpenURL(at.c_str())) SDL_Log("pb: no browser for %s: %s", at.c_str(), SDL_GetError()); };
 		backend->OfferPack([&files, user = dir.user, b = backend.get(), hooks] {   // PACK1 (docs/PORT_HDPACK.md)
 			pb::housing::HdWork *work = b->TheHousing()->Work();
 			const bool loaded = RunPackWindow(b->Window(), user, Busy(work), hooks ? hooks->pack : nullptr);

@@ -11,6 +11,7 @@
 #include "pb/evlog.h"
 #include "pb/game_state.h"
 #include "pb/puzzle.h"
+#include "pb/wide_frames.h"
 
 #include <algorithm>
 #include <cmath>
@@ -205,6 +206,7 @@ void CCityScreen::LoadAssets(int city)   // the loader thread 0x411420 (PORT: in
 		if (!p.first->HasPixels()) {
 			p.first->Load(p.second, media, 0, 0, 1);
 			p.first->SetBitDepth(16);
+			if (g_wideScreens) wideframes::Enlarge(*p.first, wideframes::kCounters);
 		}
 	if (!m_lowMemory && !m_surf884.HasPixels()) {
 		m_surf884.Load("sparkle1.png", media, 0, 0, 1);
@@ -227,6 +229,26 @@ void CCityScreen::LoadAssets(int city)   // the loader thread 0x411420 (PORT: in
 		}
 }
 
+// PORT (UIX4): where counter K is (0 solved, 1 hint, 2 free), as large as its picture S: 0x21 and 0x1b6, 0x1d2, 0x1ee, or the wide view's
+static RECT CounterRect(const CScreen &s, int k, const Surface &c)
+{
+	const POINT p = wideframes::CounterAt(s, k);
+	return RECT{p.x, p.y, p.x + c.Width(), p.y + c.Height()};
+}
+
+void CCityScreen::WideEnter()   // PORT (UIX4, docs/PORT_SIZES.md): the counters, and the words on the wood
+{
+	if (!wideframes::LargerCounters(*this)) return;
+	wideframes::Reletter(Txt(0x204), 552, wideframes::kTextEm);
+	wideframes::Reletter(Txt(0x205), 552, wideframes::kTextEm);
+	for (unsigned id : {0x204u, 0x205u})
+		if (CText *t = Txt(id)) {
+			t->m_edge = std::make_shared<wideframes::SoftEdge>();
+			t->m_edge->reach = wideframes::kNameReach;
+			t->m_edge->depth = wideframes::kNameDepth;
+		}
+}
+
 bool CCityScreen::Enter(HWND h, Surface *back)   // 0x403be0
 {
 	GameState *g = Game();
@@ -246,6 +268,7 @@ bool CCityScreen::Enter(HWND h, Surface *back)   // 0x403be0
 	UpdateSolvedCounter();
 	UpdateFreePuzzleCounter();
 	UpdateHintCounter();
+	if (g_wideScreens) WideEnter();
 	ShowTitle(true);
 	m_parBonus = 0;
 	LevelTables &t = Levels();
@@ -435,13 +458,13 @@ LRESULT CCityScreen::HandleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool x
 		m_sparkle.DrawTo(&m_surf90);
 		InvalidateRect(TheApp().mainWnd, &r, 0);   // (the original blitted the back buffer straight to the window when idle)
 	} else if (m_items.m_state == 7) {
-		RECT rc{0x21, 0x1d2, m_cntHint.Width() + 0x21, m_cntHint.Height() + 0x1d2};
+		RECT rc = CounterRect(*this, 1, m_cntHint);
 		InvalidateRect(hwnd, &rc, 0);
 	} else if (m_items.m_state == 0xb) {
-		RECT rc{0x21, 0x1ee, m_cntFree.Width() + 0x21, m_cntFree.Height() + 0x1ee};
+		RECT rc = CounterRect(*this, 2, m_cntFree);
 		InvalidateRect(hwnd, &rc, 0);
 	} else if (m_items.m_state == 4) {
-		RECT rc{0x21, 0x1b6, m_cntSolved.Width() + 0x21, m_cntSolved.Height() + 0x1b6};
+		RECT rc = CounterRect(*this, 0, m_cntSolved);
 		InvalidateRect(hwnd, &rc, 0);
 	}
 	return CScreen::HandleMsg(hwnd, msg, wp, lp, x);
@@ -539,7 +562,8 @@ bool CCityScreen::Paint(const PAINTSTRUCT &ps)   // 0x4053e0
 void CCityScreen::Shown(ShownPictures &o) const   // PORT (HDG1): as Paint 0x4053e0; the photograph is left out while it slides
 {
 	if (!m_f99) return;
-	AddShown(o, m_surf88, 0, 0);
+	if (m_pieces.empty()) AddShown(o, m_surf88, 0, 0);
+	else wideframes::AddPieces(o, m_pieces, m_surf88, 0, 0, false);
 	if (m_wipeDir != 0 || m_facesOn) {
 		if (m_wipeDir == 0) AddShown(o, m_surf864, 10, 0x41);
 		AddShown(o, m_title, 0x8e, 0x19);
@@ -875,6 +899,20 @@ void CCityScreen::SetTitleWipe(bool on)   // 0x4097c0 (equivalent row)
 	InvalidateRect(TheApp().mainWnd, &rc, 0);
 }
 
+// PORT (UIX4): the dark edge of a name on the city's picture hangs on its shadow, the lower of its two labels
+static void Edge(CText *t, bool on)
+{
+	if (!t || !g_wideScreens) return;
+	if (on) {
+		if (!t->m_edge) t->m_edge = std::make_shared<wideframes::SoftEdge>();
+		t->m_edge->reach = wideframes::kTitleReach;
+		t->m_edge->depth = wideframes::kTitleDepth;
+	}
+	if (!t->m_edge || t->m_nScreenId == -1) return;
+	const RECT r = t->m_edge->Around(t->m_rc);
+	InvalidateRect(TheApp().mainWnd, &r, 0);
+}
+
 void CCityScreen::ShowTitle(bool show)   // 0x409ad0: the city's name in two labels (shadow 0x20a at 400, 0x40; text 0x20d at 402, 0x42)
 {
 	if (show) {
@@ -892,8 +930,10 @@ void CCityScreen::ShowTitle(bool show)   // 0x409ad0: the city's name in two lab
 			t->SetText(s);
 			t->SetFont(MakeFontFromStrings(0x1f, 0x20, 0x23, 0x24, -h));
 			t->Place(&m_surf88, 0x192, 0x42, true);
+			Edge(t, true);
 		}
 	} else {
+		Edge(Txt(0x20d), false);
 		RemoveObject(0x20d);
 		RemoveObject(0x20a);
 	}
@@ -956,7 +996,7 @@ int CCityScreen::Step(int mode, int ev)   // 0x40a140 (CItemsMachine's transitio
 	case 3: {
 		m_8c8 = 0;
 		m_8cc = timeGetTime();
-		RECT rc{0x21, 0x1b6, m_cntSolved.Width() + 0x21, m_cntSolved.Height() + 0x1b6};
+		RECT rc = CounterRect(*this, 0, m_cntSolved);
 		if (m_bonusChanged) StartRewardFlyout(m_curPuzzle, true);   // 0x406a40 (PORT13)
 		m_tAnim = timeGetTime();
 		InvalidateRect(m_hWnd, &rc, 0);
@@ -1114,8 +1154,8 @@ void CCityScreen::UpdateHintCounter() { if (CText *l = Txt(0x1f6)) l->SetText(st
 void CCityScreen::AnimateCounterBlink()   // 0x407e10 (partial row)
 {
 	int s = m_items.m_state;
-	auto blink = [&](Surface &icon, int top, uint32_t &clock, int &count, uint32_t period, int end, unsigned sound, bool fromPop1) {
-		RECT rc{0x21, top, icon.Width() + 0x21, icon.Height() + top};
+	auto blink = [&](Surface &icon, int k, uint32_t &clock, int &count, uint32_t period, int end, unsigned sound, bool fromPop1) {
+		RECT rc = CounterRect(*this, k, icon);
 		if (timeGetTime() - clock > period) {
 			clock = timeGetTime();
 			count++;
@@ -1135,9 +1175,9 @@ void CCityScreen::AnimateCounterBlink()   // 0x407e10 (partial row)
 			if (c >= 0) m_items.Push(c);
 		}
 	};
-	if (s == 4) blink(m_cntSolved, 0x1b6, m_8cc, m_8c8, 0x7d, 0xc, (!m_pieceFound || !m_lowMemory) ? 0xcd : 0, true);
-	else if (s == 0xb) blink(m_cntFree, 0x1ee, m_8d4, m_8d0, 0xfa, 6, 0xce, true);
-	else if (s == 7) blink(m_cntHint, 0x1d2, m_8dc, m_8d8, 0xfa, 6, 0xcf, false);
+	if (s == 4) blink(m_cntSolved, 0, m_8cc, m_8c8, 0x7d, 0xc, (!m_pieceFound || !m_lowMemory) ? 0xcd : 0, true);
+	else if (s == 0xb) blink(m_cntFree, 2, m_8d4, m_8d0, 0xfa, 6, 0xce, true);
+	else if (s == 7) blink(m_cntHint, 1, m_8dc, m_8d8, 0xfa, 6, 0xcf, false);
 }
 
 // PORT13: the reward fly-outs (partial rows; the text of src_tu/tu001_cityscreen.cpp FX10, whose rows ran as our text in BLD12's A/B
@@ -1148,11 +1188,11 @@ void CCityScreen::AnimateCounterBlink()   // 0x407e10 (partial row)
 namespace {
 const float kFlyX = 17.0f, kFlyY = 19.0f, kFlySpeed = 266.66666f;   // exe 0x58613c, 0x586138, 0x58603c
 }
-static void Flyout(CCityScreen *s, int slot, bool fly, Surface &counter, int top, int &count, uint32_t &clock, CompositeSprite &spr)
+static void Flyout(CCityScreen *s, int slot, bool fly, Surface &counter, int k, int &count, uint32_t &clock, CompositeSprite &spr)
 {
 	count = 0;
 	clock = timeGetTime();
-	RECT r{0x21, top, counter.Width() + 0x21, counter.Height() + top};
+	RECT r = CounterRect(*s, k, counter);
 	InvalidateRect(s->m_hWnd, &r, 0);
 	float dx = (float)((r.right + r.left) / 2) - kFlyX, dy = (float)((r.bottom + r.top) / 2) - kFlyY;
 	CScreenObject *b = FW().objects.count((unsigned)(slot + 0x1f8)) ? FW().objects[(unsigned)(slot + 0x1f8)].get() : nullptr;
@@ -1179,12 +1219,12 @@ static void Flyout(CCityScreen *s, int slot, bool fly, Surface &counter, int top
 void CCityScreen::StartRewardFlyout(int slot, bool fly)   // 0x406a40
 {
 	if (evlog::On()) evlog::FlyoutCall(0x406a40, slot, fly, this, {m_spr53c.x, m_spr53c.y, m_spr53c.vx, m_spr53c.vy});   // PORT14: the entry (EVENT_LOG v5)
-	Flyout(this, slot, fly, m_cntFree, 0x1ee, m_8d0, m_8d4, m_spr53c);
+	Flyout(this, slot, fly, m_cntFree, 2, m_8d0, m_8d4, m_spr53c);
 }
 void CCityScreen::StartRewardFlyout_b(int slot, bool fly)   // 0x406c60
 {
 	if (evlog::On()) evlog::FlyoutCall(0x406c60, slot, fly, this, {m_spr4d4.x, m_spr4d4.y, m_spr4d4.vx, m_spr4d4.vy});   // PORT14: the entry (EVENT_LOG v5)
-	Flyout(this, slot, fly, m_cntHint, 0x1d2, m_8d8, m_8dc, m_spr4d4);
+	Flyout(this, slot, fly, m_cntHint, 1, m_8d8, m_8dc, m_spr4d4);
 }
 
 void CCityScreen::StartPuzzle(int d)   // 0x406130 (command 0x1f8 of the ten puzzle buttons; d = the button's id)
