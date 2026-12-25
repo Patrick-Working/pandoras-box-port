@@ -69,6 +69,7 @@ struct Wide {
 	pb::housing::TextView::Canvas fieldLetters;
 	SDL_Texture *fieldTexture = nullptr;
 	// TCH2: the magnifier as it is drawn: the point of the frame in its middle
+	bool plain = false;                                       // (SNP2: LOUPE shows the place as large as it is)
 	bool loupe = false;
 	bool mark = false;                                          // (TCH3) the gold frame round the stack whose top piece Rotate turns
 	pb::housing::Housing::Box markAt;

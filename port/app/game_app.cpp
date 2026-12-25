@@ -36,7 +36,7 @@ namespace pbapp {
 namespace fs = std::filesystem;
 using namespace pbwin;
 
-const char *const kVersion = "0.5.2";
+const char *const kVersion = "0.5.3";
 
 namespace {
 
@@ -437,6 +437,13 @@ int Play(const Args &a, const Folders &dir, const AppHooks *hooks)
 	SoundPacker packer(dir);
 	View view = ReadView(a);
 	opt.wide = view.wide;
+	opt.viewer = hooks ? hooks->viewer : true;
+	if (!hooks || hooks->wholeScenes) {
+		opt.sharpMemory = ToUtf8(dir.user / "hdahead.txt");
+		opt.woodDir = ToUtf8(dir.user / "wood");
+		opt.woodStamp = std::string(kVersion) + " " __DATE__ " " __TIME__;
+	}
+	opt.wholeScenes = hooks ? hooks->wholeScenes : 700;
 #ifdef __ANDROID__   // AND1: the keyboard comes only for a name (AndroidKeyboard); the system may end an app in the background without a word: saved when it goes there
 	opt.textInputAlways = false;
 	struct SaveInBackground {

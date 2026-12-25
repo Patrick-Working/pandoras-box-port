@@ -24,6 +24,8 @@ struct AppHooks {   // (tests only; the program passes none)
 	// VID1: the decoder library for the movies; empty: the movies are skipped (the program itself takes the one beside it)
 	std::string videoLibrary;
 	std::function<void(pb::MoviePlayer &)> takeMovies;   // the player before the game starts
+	uint32_t wholeScenes = 0;                // SNP1: Options::wholeScenes (the tests look at a picture at once; the program: 700)
+	bool viewer = false;                     // SNP3: Options::viewer (the older parts press the magnifier's button; the program: on)
 	const StartHooks *pack = nullptr;        // PACK1: the pages of "Load HD Pack" are moved by these
 	const StartHooks *start = nullptr;       // ISO2: the first-start window is used on the dummy driver too, and moved by these
 };

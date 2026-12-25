@@ -94,7 +94,7 @@ public:
 	virtual void Stop() = 0;
 	virtual void Tick() {}                                       // a few times a second, from the back end
 };
-void ReadGame(State &s, bool magnifierOn);
+void ReadGame(State &s, bool magnifierOn, bool viewer = false);
 bool MoviePlaying();
 bool Listens();                       // (TCH3) the open puzzle hears the mouse now: no pause, no box (true also when there is none)
 bool LiftDeaf();                      // Slices, before it has taken the pointer: it hears a lift only over its own window, and waits for it for ever
@@ -114,6 +114,7 @@ bool NothingToTake(int x, int y, bool scan);
 // frame, ATX, ATY the pointer it was drawn for; PIECE: 0x8000 where it has nothing. In the other types a piece is always inside the field
 struct Carried { int x = 0, y = 0, w = 0, h = 0, atX = 0, atY = 0; std::vector<uint16_t> piece, under; };
 bool CarriedNow(Carried &c);
+std::pair<int, size_t> Scene();       // SNP1: the screen, and what stands in front of it: another value is another picture as a whole
 const void *ZoomHere();               // TCH3: which puzzle: a puzzle stands on the screen, nothing in front of it, no film: two fingers may enlarge its picture
 bool AimsFirst();                     // Find and Fill: a press fills at once, so with the magnifier on the finger points and the lift presses
 // TCH3: Overlap with nothing in the hand: the stack whose top piece Rotate turns (-1: none), the one the player used last, else the first with a piece; and
@@ -235,6 +236,10 @@ public:
 	bool Update();
 	uint32_t Revision(bool left) const { return m_rev[left ? 0 : 1]; }
 	// a side as it looks now: Side(left).w x .h pixels, opaque (empty when there is no side)
+	// SNP5: the wood is made once and kept in this folder, one file for each kind of side; STAMP: another one makes all of them anew (program, HD file)
+	void KeepWood(const std::string &folder, const std::string &stamp) { m_woodDir = folder; m_woodStamp = stamp; }
+	int WoodRead() const { return m_woodRead; }               // (tests) sides that came from there
+	bool Ahead();                                             // SNP1: the wood that other screens have beside them, one piece a call; false: all is there
 	Picture Paint(bool left);
 	bool MenuOpen() const { return !m_layout.rows.empty(); }
 	Box MenuPlace() const;                                    // the menu's box in output pixels
@@ -285,6 +290,8 @@ public:
 	bool WorkPage() const { return m_page && MenuOpen(); }
 	std::vector<std::string> PageWords() const;                // (tests) every line the box shows
 
+	void SetViewer(bool on) { m_viewer = on; }                // SNP3: no magnifier button: what is under a finger is shown while the finger works, enlarged only where it aims (Find and Fill)
+	bool Viewer() const { return m_viewer; }
 	bool MagnifierOn() const { return m_magnifier; }
 	bool Magnifies() const;                                   // it is on, and this puzzle has its button now
 	Box Loupe() const;                                        // where the enlarged part is shown, output pixels: over the plate, else over the left side's top
@@ -327,8 +334,11 @@ private:
 	void PaintPage(Picture &o) const;
 	bool m_packRow = false, m_packAsked = false;
 	bool m_finger = false;
-	bool m_down = false, m_inside = false, m_magnifier = false;
+	bool m_down = false, m_inside = false, m_magnifier = false, m_viewer = false;
 	std::deque<Step> m_steps;
+	Picture Wood(int kind, bool left, int w, int h, bool plate, int rails, double post);
+	std::string m_woodDir, m_woodStamp;
+	int m_woodRead = 0;
 	std::map<int, Picture> m_panel;                           // by side and plate
 	std::map<std::array<int, 6>, Picture> m_buttons;
 };

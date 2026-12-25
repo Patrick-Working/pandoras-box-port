@@ -34,6 +34,7 @@ public:
 	// a large picture unpacked: rows from the bottom up, B G R, ROW bytes each; its outline (from the top down, a byte a pixel; empty: solid)
 	struct Big { int w = 0, h = 0; size_t row = 0; bool bottomUp = true; std::vector<uint8_t> bits, mask; };
 	size_t Count() const { return m_all.size(); }
+	size_t Bytes() const { return m_file.size(); }
 	const Entry &At(int i) const { return m_all[(size_t)i]; }
 	// the entry whose old picture is PX (w x h, X1R5G5B5; the pure blue 0x001f is transparent), or -1. A little noise is allowed (a 24 bit picture the
 	// game has brought to 16 bits); EXACT: none

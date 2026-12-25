@@ -18,7 +18,7 @@ buttons. `README.txt` in the zip has the details.
 once; after that you no longer need the image. The app goes on the internet only when you paste a URL yourself.
 
 **Fingers, in the wide view.** Two fingers enlarge a puzzle's picture up to three times; then one finger slides it, and a tap with two fingers shows all of it again (with a
-mouse: Ctrl and the wheel). Lists and long texts are swiped. The magnifier button shows the place under your finger enlarged, in the puzzles where that helps. The Rotate button also
+mouse: Ctrl and the wheel). Lists and long texts are swiped. While a finger carries a piece, the panel on the left shows the place under it. The Rotate button also
 turns the piece that has just snapped back, and a second finger can press it while the first one carries a piece. On Android the Back key closes the box in front. Names under
 the round buttons: Menu, *Button Labels*.
 

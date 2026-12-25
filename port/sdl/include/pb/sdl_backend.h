@@ -68,6 +68,10 @@ struct Options {
 	std::function<void()> onLowMemory;
 	const pb::CursorSet *cursors = nullptr;     // APP1: the game's cursor pictures (not owned); null = the system's arrow
 	bool altEnterFullscreen = true;             // APP1
+	uint32_t wholeScenes = 0;                   // SNP1: another screen or box is shown when it is complete: the picture before it stays so many ms at most; 0: never
+	std::string woodDir, woodStamp;             // SNP5: Housing::KeepWood
+	std::string sharpMemory;                    // SNP4: SharpView::Remember's file; empty: nothing is unpacked ahead
+	bool viewer = false;                     // SNP2: a finger holds a piece: the place under it is shown on the left side at the size it has, without the magnifier
 	bool wide = false;                          // WID2: the window keeps 16:9; the housing comes with OpenWide. false: nothing of it exists
 	// owner, 2026-12-24: on a PC the game goes on (clock, music, movies) when another window is clicked and stands only while it is
 	// minimized. The original stops whenever another program is in front: true (pandora.ini, PauseInBackground=1). Android: always
@@ -118,6 +122,11 @@ public:
 	bool SwipesNow() const;                                // (tests) LST1: a list or text that was swiped still runs on
 	bool SlidesNow() const { return m_touch.Slides(); }    // (tests) the finger in the picture moves it, or will
 	struct FingersState { bool picture = false, housing = false, enlarged = false, two = false; };   // (TWO: two fingers enlarge the picture)
+	bool ViewerPlain() const;                                 // (tests, SNP3) the place under the finger is shown, as large as it is
+	int WoodRead() const;
+	int AheadUsed() const;                                    // (tests, SNP4) SharpView::AheadUsed
+	int Firsts() const { return m_firsts; }               // (tests, SNP1) screens and boxes that came to the window, and those that came with HD pictures missing
+	int FirstsInParts() const { return m_firstsInParts; }
 	uint64_t Redraws() const { return m_redraws; }        // (tests)
 	FingersState FingersNow() const;                      // (tests) a finger the game's picture has, one on a large button; the enlarged part is shown
 	bool StripOn() const;                                 // (tests) LST2: a long text is shown by its strip
@@ -208,6 +217,8 @@ private:
 	void WideStrip();                                       // LST2: is a long text scrolled: which rows of the frame its strip shows
 	void WideStripDraw(bool ground);                        // its ground (over the HD layer), its letters
 	void WideWhole() const;                                 // (tests) every layer as it would be without the strip; the next picture has it again
+	bool WideHdWanted() const;
+	void WideHdAhead();                                // (SNP1)
 	void WideSharpNow();                                    // the HD layer brought up to date
 	void WideText();                                        // TXT1: the texts of the game looked for anew, their old letters taken out of the texture
 	void WideLetters(const pb::Rect *part, bool field = false);   // and drawn; PART: only what lies there (pixels of the frame), over a movie
@@ -255,6 +266,14 @@ private:
 	SeenSink m_seen{*this};
 	pb::TouchMapper m_touch;
 	void ShowAgain();
+	bool Holding();                                           // SNP1 (Options::wholeScenes)
+	void EndHold();
+	std::pair<int, size_t> m_scene{-1, 0};
+	uint64_t m_holdFrom = 0;                                  // 0: nothing is held back
+	int m_holdDrawn = 0, m_holdQuiet = 0, m_still = 0;       // (STILL: turns without a new picture)
+	bool m_ahead = false, m_aheadStart = false;
+	std::pair<int, size_t> m_seenScene{-1, 0};
+	int m_firsts = 0, m_firstsInParts = 0;
 	int m_againLeft = 0;                                      // back in front: the picture is shown some more times
 	uint64_t m_againAt = 0, m_redraws = 0;
 	float m_wheelAcc = 0;

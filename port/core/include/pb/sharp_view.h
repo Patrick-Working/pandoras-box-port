@@ -25,7 +25,7 @@ namespace housing {
 class SharpView {
 public:
 	static constexpr int kW = 800, kH = 600;
-	static constexpr size_t kKeep = 24u << 20;               // bytes of drawn pictures that are not on the screen
+	static constexpr size_t kKeep = 64u << 20;               // bytes of drawn pictures that are not on the screen
 	static constexpr size_t kAtOnce = 400000;                // large pixels: a smaller picture (a button) is unpacked at once, up to kAtOnceAll in one frame
 	static constexpr size_t kAtOnceAll = 1000000;
 	static constexpr size_t kBig = 2200000;                  // up to this size a picture on the screen is kept unpacked too (a help text's ground is scrolled)
@@ -49,6 +49,12 @@ public:
 	void Forget() { m_shown.clear(); }                       // the next Update makes the whole layer anew
 	void Drop();                                             // everything that is kept (the pictures were switched off)
 	bool Arrived() const;                                    // a picture has become ready: Update has something to do
+	// SNP4: the pictures that the screens had last time are unpacked before they are asked for. REMEMBER: the list of them in this file (names and places
+	// only); AHEAD: those that are not there yet are given to the threads, for later, while nothing else waits. False: nothing was left to do
+	void Remember(const std::string &file);
+	bool Ahead();
+	int AheadUsed() const { return m_aheadUsed; }             // (tests) pictures that were there before the game showed them for the first time
+	bool Wanted() const;                                     // (SNP1) one that is seen now is still being made
 	bool Busy() const;                                       // one is still being made
 	void Settle();                                           // (tests) waits until none is
 	size_t Kept() const;                                     // bytes held now: drawn, unpacked, old pixels, the layer
@@ -65,7 +71,7 @@ private:
 		Rect lookAt{0, 0, 0, 0};                               // what LOOK has the pixels of
 		Rect whole{0, 0, 0, 0};                                // that picture's place: soft edges are its own, none where two of its pieces meet
 		bool operator==(const Piece &o) const { return zoom == o.zoom && flip == o.flip && known == o.known && x == o.x && y == o.y && clip.left == o.clip.left && clip.top == o.clip.top && clip.right == o.clip.right && clip.bottom == o.clip.bottom; } };
-	struct Drawn { int x = 0, y = 0, w = 0, h = 0; uint64_t used = 0, id = 0; bool solid = false; std::vector<uint8_t> px; };   // a piece at the output's size (R G B A), its place there
+	struct Drawn { int x = 0, y = 0, w = 0, h = 0; uint64_t used = 0, id = 0; bool solid = false, ahead = false; std::vector<uint8_t> px; };   // a piece at the output's size (R G B A), its place there
 	using Key = std::vector<int>;
 	struct Job;
 	struct Shared;                                           // what the thread and this side both use
@@ -101,6 +107,13 @@ private:
 	Picture m_layer;
 	int m_W = 0, m_H = 0;
 	uint64_t m_count = 0;
+	void Start();                                            // the threads, once
+	void Learn(const Piece &p);
+	struct Learnt { int scene = 0, entry = -1, w = 0, h = 0; std::string name; Piece p; };
+	std::vector<Learnt> m_learnt;
+	std::string m_memory;
+	bool m_learnNew = false;
+	int m_aheadUsed = 0;
 	bool m_any = false;
 	Middle m_middle;                                         // where the layer is not kept (GROUND lies there)
 	std::vector<Tile> m_ground;

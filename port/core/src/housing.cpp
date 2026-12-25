@@ -1,8 +1,13 @@
 // housing.cpp -- WID1 (docs/PORT_WIDE.md): the housing's layout, pointer and pictures, version 1. See pb/housing.h.
 #include "pb/housing.h"
+#include "pb/hdui.h"
 #include "pb/touch_zones.h"
 #include "pb/win.h"
 
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <algorithm>
 #include <cmath>
 
@@ -500,7 +505,7 @@ bool Housing::TakePack()
 
 bool Housing::Update()
 {
-	ReadGame(m_state, m_magnifier);
+	ReadGame(m_state, m_magnifier, m_viewer);
 	auto without = [this](Cmd c) { m_state.nav.erase(std::remove_if(m_state.nav.begin(), m_state.nav.end(), [c](const Item &i) { return i.cmd == c; }), m_state.nav.end()); };
 	if (m_plant == Plant::Neither) without(Cmd::Help);
 	if (m_plant == Plant::Lost && !m_state.play.empty()) m_state.play.erase(m_state.play.begin());
@@ -595,6 +600,57 @@ std::vector<std::string> Housing::NoteLines(const std::string &t, double width, 
 	return v;
 }
 
+Picture Housing::Wood(int kind, bool left, int w, int h, bool plate, int rails, double post)
+{
+	if (m_woodDir.empty()) return m_art.Panel(left, m_units, w, h, plate, rails, post);
+	namespace fs = std::filesystem;
+	std::ostringstream k;
+	k << "pb-wood 1 " << m_woodStamp << ' ' << (m_art.SharpShown() ? m_art.Sharp()->Bytes() : 0) << ' ' << w << ' ' << h << ' ' << plate << ' ' << rails << ' ' << std::setprecision(17) << m_units << ' ' << post << '\n';
+	const std::string key = k.str();
+	const fs::path file = fs::u8path(m_woodDir) / ("wood" + std::to_string(kind) + "_" + std::to_string(w) + "x" + std::to_string(h) + ".bin");   // (a phone gives its window two or three sizes while it starts)
+	const auto sum = [](const uint32_t *p, size_t n) { uint64_t s = 1469598103934665603u; while (n--) s = (s ^ *p++) * 1099511628211u; return s; };
+	Picture o;
+	o.Create(w, h);
+	const size_t bytes = o.px.size() * sizeof(o.px[0]);
+	uint64_t s = 0;
+	if (std::ifstream f(file, std::ios::binary); f) {
+		std::string head(key.size(), 0);
+		if (f.read(&head[0], (std::streamsize)head.size()) && head == key && f.read((char *)o.px.data(), (std::streamsize)bytes) && f.read((char *)&s, sizeof s)
+			&& s == sum((const uint32_t *)o.px.data(), bytes / 4)) {
+			m_woodRead++;
+			return o;
+		}
+	}
+	o = m_art.Panel(left, m_units, w, h, plate, rails, post);
+	if (o.w != w || o.h != h || o.px.size() * sizeof(o.px[0]) != bytes) return o;
+	std::error_code ec;
+	fs::create_directories(fs::u8path(m_woodDir), ec);
+	std::vector<fs::path> all;                                 // (a window drawn larger and smaller leaves many: from 40 on they are made anew)
+	for (fs::directory_iterator i(fs::u8path(m_woodDir), ec), end; !ec && i != end; i.increment(ec))
+		if (i->path().filename().u8string().rfind("wood", 0) == 0 && i->path().extension() == ".bin") all.push_back(i->path());
+	if (all.size() >= 40) for (const fs::path &p : all) fs::remove(p, ec);
+	std::ofstream f(file, std::ios::binary | std::ios::trunc);
+	s = sum((const uint32_t *)o.px.data(), bytes / 4);
+	f.write(key.data(), (std::streamsize)key.size());
+	f.write((const char *)o.px.data(), (std::streamsize)bytes);
+	f.write((const char *)&s, sizeof s);
+	return o;
+}
+
+bool Housing::Ahead()
+{
+	for (int rails : {1, 2})
+		for (bool left : {true, false}) {
+			const Box b = Side(left);
+			if (b.w < 1 || b.h < 1 || (left && !m_layout.plate)) continue;
+			Picture &p = m_panel[(left ? 1 : 2) + 4 * rails + 16 * (int)(kPost * 8)];
+			if (!p.Empty()) continue;
+			p = Wood((left ? 1 : 2) + 4 * rails + 16 * (int)(kPost * 8), left, b.w, b.h, left, rails, kPost);
+			return !p.Empty();
+		}
+	return false;
+}
+
 Picture Housing::Paint(bool left)
 {
 	const Box b = Side(left);
@@ -602,7 +658,7 @@ Picture Housing::Paint(bool left)
 	const bool plate = left && m_layout.plate;
 	const double post = left ? kPost : m_layout.post;
 	Picture &base = m_panel[(left ? 0 : 2) + (plate ? 1 : 0) + 4 * m_state.rails + 16 * (int)(post * 8)];
-	if (base.Empty()) base = m_art.Panel(left, m_units, b.w, b.h, plate, m_state.rails, post);
+	if (base.Empty()) base = Wood((left ? 0 : 2) + (plate ? 1 : 0) + 4 * m_state.rails + 16 * (int)(post * 8), left, b.w, b.h, plate, m_state.rails, post);
 	Picture o = base;
 	const double s = m_s;
 	const uint32_t copper = 0xe29854, pale = 0xd6b08a, bright = 0xf0be6e;
@@ -849,6 +905,7 @@ void Housing::Fire(Cmd c)
 
 bool Housing::Magnifies() const
 {
+	if (m_viewer) return !m_state.box && !m_state.movie && AimsFirst();
 	if (!m_magnifier || m_state.box || m_state.movie) return false;
 	for (const Item &i : m_state.nav)
 		if (i.cmd == Cmd::Magnifier) return true;

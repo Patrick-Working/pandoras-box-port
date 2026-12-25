@@ -91,6 +91,7 @@ void Backend::OpenWide(pb::Directory *screens, bool labels, std::function<void(b
 {
 	m_wide.reset(new Wide);
 	if (sharp) m_wide->sharp.reset(new pb::housing::SharpView(sharp, [this] { Wake(); }));
+	if (sharp && !m_opt.sharpMemory.empty()) m_wide->sharp->Remember(m_opt.sharpMemory);
 	m_wide->shown.assign((size_t)pb::housing::SharpView::kW * pb::housing::SharpView::kH, 0x8000);   // (nothing the game has)
 	m_wide->inTexture = m_wide->shown;
 	pb::textnotes::SetOn(true);
@@ -98,6 +99,8 @@ void Backend::OpenWide(pb::Directory *screens, bool labels, std::function<void(b
 	m_wide->h.Pictures().UseSharp(std::move(sharp));
 	m_wide->h.LoadArt(screens);
 	m_wide->h.SetLabels(labels);
+	m_wide->h.SetViewer(m_opt.viewer);
+	m_wide->h.KeepWood(m_opt.woodDir, m_opt.woodStamp);
 	m_wide->labels = labels;
 	m_wide->labelsChanged = std::move(changed);
 	m_wide->h.SetHd(hd);
@@ -112,6 +115,7 @@ void Backend::NewSharp(std::shared_ptr<const pb::housing::HdUi> sharp, pb::Direc
 	if (!m_wide || !sharp) return;
 	Wide &w = *m_wide;
 	w.sharp.reset(new pb::housing::SharpView(sharp, [this] { Wake(); }));
+	if (!m_opt.sharpMemory.empty()) w.sharp->Remember(m_opt.sharpMemory);
 	w.h.NewSharp(std::move(sharp), screens);
 	w.hd = w.h.HdOn();                                         // (nothing the person has switched)
 	for (Wide::ArrowTexture &a : w.arrowTextures) if (a.t) SDL_DestroyTexture(a.t);
@@ -323,14 +327,21 @@ void Backend::WideTick()
 	pbwin::POINT p{-1, -1};
 	const bool held = (m_touch.Active() && !m_touch.Slides()) || (w.game & 1u << SDL_BUTTON_LEFT);
 	if (held) pbwin::GetCursorPos(&p);
-	const bool on = held && (w.h.Magnifies() || (WidePlant == kPlantLoupeHere && w.h.MagnifierOn())) && p.x >= 0 && p.y >= 0 && p.x < m_frameW && p.y < m_frameH && WidePlant != kPlantNoLoupe;
-	if (on != w.loupe || (on && (p.x != w.loupeX || p.y != w.loupeY))) {
-		w.loupe = on;
+	const bool on = held && (!m_opt.viewer || m_touch.Active()) && (w.h.Magnifies() || (WidePlant == kPlantLoupeHere && w.h.MagnifierOn())) && p.x >= 0 && p.y >= 0 && p.x < m_frameW && p.y < m_frameH && WidePlant != kPlantNoLoupe;
+	const bool plain = held && !on && m_opt.viewer && m_touch.Active() && !w.pinch.on && pb::housing::ZoomHere() && p.x >= 0 && p.y >= 0 && p.x < m_frameW && p.y < m_frameH
+		&& pb::housing::DragLift(1) > 0;                           // (SNP2)
+	if (plain != w.plain) { w.plain = plain; w.loupe = !on && !plain; }
+	if ((on || plain) != w.loupe || ((on || plain) && (p.x != w.loupeX || p.y != w.loupeY))) {
+		w.loupe = on || plain;
 		w.loupeX = (int)p.x;
 		w.loupeY = (int)p.y;
 		Redraw();
 	}
 }
+
+int Backend::WoodRead() const { return m_wide ? m_wide->h.WoodRead() : 0; }
+int Backend::AheadUsed() const { return m_wide && m_wide->sharp ? m_wide->sharp->AheadUsed() : 0; }
+bool Backend::ViewerPlain() const { return m_wide && m_wide->loupe && m_wide->plain; }
 
 // ---- TCH2: fingers in the game's picture
 pb::TouchConfig Backend::WideTouch() const
@@ -341,7 +352,7 @@ pb::TouchConfig Backend::WideTouch() const
 	c.longPressRight = false;
 	if (WidePlant != kPlantNoLift) c.lift = [this] { return pb::housing::DragLift(m_wide->inField ? m_zoom : 1); };
 	if (WidePlant != kPlantNoAim) c.aim = [this] { return pb::housing::AimsFirst() && (m_wide->h.Magnifies() || pb::housing::ZoomHere()); };   // (Find and Fill: the click is the lift, so two fingers never fill)
-	c.scan = [this] { return m_wide->h.Magnifies(); };
+	c.scan = [this] { return m_wide->h.Magnifies() && !(m_opt.viewer && m_zoom > 1); };   // (SNP3: in the enlarged picture one finger slides it, a tap fills)
 	if (pb::housing::ZoomHere() && WidePlant != kPlantPinchPress) c.hold = 80;
 	c.taken = [] { return pbwin::GetCapture() != nullptr; };
 	if (WidePlant != kPlantLiftLost) c.deaf = pb::housing::LiftDeaf;
@@ -366,7 +377,7 @@ void Backend::WideLoupe()
 {
 	Wide &w = *m_wide;
 	const Housing::Box b = w.h.Loupe();
-	const double s = w.h.Scale(), k = Housing::kLoupe * m_view.w / m_frameW * std::sqrt(m_zoom);   // (a pixel of the frame in the loupe; always larger than in the picture)
+	const double s = w.h.Scale(), k = w.plain ? (double)m_view.w / m_frameW * m_zoom : Housing::kLoupe * m_view.w / m_frameW * std::sqrt(m_zoom);   // (a pixel of the frame in the loupe; always larger than in the picture)
 	if (!m_texture || b.w < 8 || b.h < 8) return;
 	auto fill = [&](double x, double y, double fw, double fh, int r, int g, int bl) {
 		const SDL_FRect q{(float)x, (float)y, (float)fw, (float)fh};
@@ -418,6 +429,7 @@ void Backend::WideLoupe()
 		}
 		SDL_SetRenderClipRect(m_renderer, nullptr);
 	}
+	if (w.plain) return;                                       // (the piece itself shows where)
 	const double gap = 5 * s, len = 8 * s, t = std::max(1.0, 1.2 * s);
 	for (int i = 0; i < 2; i++) {                              // dark, then bright on it
 		const double o = i ? 0 : t;
@@ -761,6 +773,10 @@ void Backend::WideLetters(const pb::Rect *part, bool field)
 pb::housing::SharpView *Backend::SharpMaker() const { return m_wide ? m_wide->sharp.get() : nullptr; }
 const pb::housing::Picture *Backend::SharpNow() const { WideWhole(); return m_wide && m_wide->sharp && m_wide->h.HdOn() && m_wide->layer && m_wide->sharp->Any() ? &m_wide->sharp->Layer() : nullptr; }
 
+bool Backend::WideHdWanted() const { return m_wide->sharp && m_wide->h.HdOn() && m_wide->sharp->Wanted(); }
+
+void Backend::WideHdAhead() { if (m_wide->sharp && m_wide->h.HdOn()) m_wide->sharp->Ahead(); }
+
 void Backend::WideSharpNow()
 {
 	Wide &w = *m_wide;
@@ -788,6 +804,7 @@ void Backend::WideSharpNow()
 	w.sharp->PlantAside = WidePlant == kPlantSharpAside;
 	w.sharp->PlantSeams = WidePlant == kPlantSharpSeams;
 	w.sharp->Update(WidePlant == kPlantTextOff ? w.shown : w.text.Plain(), there, m_view.w, m_view.h, parts, w.middle);
+	if (!m_aheadStart) { m_aheadStart = true; w.sharp->Ahead(); }   // (SNP4: the main menu, while the title stands)
 	for (const pb::Rect &d : parts) {
 		const SDL_Rect r{d.left, d.top, d.right - d.left, d.bottom - d.top};
 		PutTexture(w.layer, &r, w.sharp->Layer().At(d.left, d.top), m_view.w * 4);
@@ -1172,7 +1189,7 @@ void Backend::WideSlide(double px, double py, bool lands)
 		if (m_zoom <= 1 || &LookAt(px, py) != &m_zoomed || !pb::housing::ZoomHere()) return;
 		int x = 0, y = 0;
 		pb::WindowToFrame(v, m_frameW, m_frameH, px, py, &x, &y, true);
-		if (!pb::housing::NothingToTake(x, y, w.h.Magnifies() && WidePlant != kPlantLoupeHere) && WidePlant != kPlantSlidePiece) return;
+		if (!pb::housing::NothingToTake(x, y, w.h.Magnifies() && !(m_opt.viewer && m_zoom > 1) && WidePlant != kPlantLoupeHere) && WidePlant != kPlantSlidePiece) return;
 		pb::TouchConfig c = WideTouch();
 		c.slide = true;
 		m_touch.SetConfig(c);

@@ -1,6 +1,7 @@
 // sharp_view.cpp -- HDU1, HDG1 (pb/sharp_view.h), version 2.
 #include "pb/sharp_view.h"
 #include "pb/region.h"
+#include "pb/housing.h"
 
 #include <algorithm>
 #include <atomic>
@@ -9,8 +10,10 @@
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <numeric>
+#include <sstream>
 #include <thread>
 
 namespace pb {
@@ -115,17 +118,20 @@ struct SharpView::Job {
 	double aside = 0, zoom = 1;
 	bool flip = false;
 	int ground = -1, tall = 0;                                // (>= 0) a whole tile, TALL pixels of the frame, so many 600ths below a pixel of the output
+	bool ahead = false;                                       // SNP4: for a screen that may come
 	bool idle = false;                                        // for later: nobody waits for it
 	Drawn out;
 };
 
 struct SharpView::Shared {
-	bool nowIdle = false;                                    // (what is made now is for later)
+	struct Now { Key key; bool idle; };                       // (idle: it is for later)
 	std::mutex m;
 	std::condition_variable work, idle;
 	std::deque<Job> todo, done;
-	Key now;                                                  // the one in work (empty: none)
+	std::vector<Now> now;                                     // those in work, one for each thread that has something (SNP1: up to three threads)
+	Now *Of(const Key &k) { for (Now &n : now) if (n.key == k) return &n; return nullptr; }
 	bool stop = false;
+	int threads = 0;
 	std::atomic<bool> arrived{false};
 };
 
@@ -426,12 +432,12 @@ void SharpView::Thread(std::shared_ptr<Shared> s, std::function<void()> wake)
 		Job j;
 		{
 			std::unique_lock<std::mutex> l(s->m);
-			s->work.wait(l, [&] { return s->stop || !s->todo.empty(); });
+			// (SNP4: for screens to come never by every thread: one stays free for what is seen now)
+			s->work.wait(l, [&] { return s->stop || (!s->todo.empty() && (!s->todo.front().ahead || s->threads < 2 || std::count_if(s->now.begin(), s->now.end(), [](const Shared::Now &n) { return n.idle; }) < s->threads - 1)); });
 			if (s->stop) return;
 			j = std::move(s->todo.front());
 			s->todo.pop_front();
-			s->now = j.key;
-			s->nowIdle = j.idle;
+			s->now.push_back({j.key, j.idle});
 		}
 		bool wakes = true;
 		std::shared_ptr<HdUi::Big> big;
@@ -439,22 +445,32 @@ void SharpView::Thread(std::shared_ptr<Shared> s, std::function<void()> wake)
 		j.big = j.keep ? big : nullptr;
 		big.reset();
 		j.hd.reset();
+		const Key key = j.key;
 		{
 			std::lock_guard<std::mutex> l(s->m);
-			const bool idle = j.idle = s->nowIdle;
+			const bool idle = j.idle = s->Of(key)->idle;
 			s->done.push_back(std::move(j));
 			if (!idle) s->arrived = true;
 			wakes = !idle;
 		}
 		if (wake && wakes) wake();
 		std::lock_guard<std::mutex> l(s->m);
-		s->now.clear();
+		s->now.erase(s->now.begin() + (s->Of(key) - s->now.data()));
 		s->idle.notify_all();
+		s->work.notify_all();
 		if (s->stop) return;
 	}
 }
 
 bool SharpView::Arrived() const { return m_shared && m_shared->arrived; }
+
+bool SharpView::Wanted() const
+{
+	if (!m_shared) return false;
+	std::lock_guard<std::mutex> l(m_shared->m);
+	if (m_shared->arrived || std::any_of(m_shared->now.begin(), m_shared->now.end(), [](const Shared::Now &n) { return !n.idle; })) return true;
+	return std::any_of(m_shared->todo.begin(), m_shared->todo.end(), [](const Job &j) { return !j.idle; });
+}
 
 bool SharpView::Busy() const
 {
@@ -509,7 +525,12 @@ void SharpView::Make(const std::vector<Piece> &now)
 		k.used = m_count;
 		const Key key = KeyOf(p);
 		const auto it = m_drawn.find(key);
-		if (it != m_drawn.end()) { it->second.used = m_count; continue; }
+		Learn(p);
+		if (it != m_drawn.end()) {
+			if (it->second.ahead) { it->second.ahead = false; m_aheadUsed++; }
+			it->second.used = m_count;
+			continue;
+		}
 		const size_t cost = k.big ? (size_t)(p.clip.right - p.clip.left) * (size_t)(p.clip.bottom - p.clip.top) * 4 : k.Large();
 		if ((k.big || cost <= kAtOnce) && cost <= room) {
 			room -= cost;
@@ -542,18 +563,123 @@ void SharpView::Make(const std::vector<Piece> &now)
 		break;
 	}
 	if (todo.empty() && !m_shared) return;
-	if (!m_shared) {
-		m_shared = std::make_shared<Shared>();
-		std::thread(Thread, m_shared, m_wake).detach();         // (~SharpView waits for what it is doing)
-	}
+	Start();
 	std::lock_guard<std::mutex> l(m_shared->m);
 	for (auto i = todo.begin(); i != todo.end();) {
-		if (i->key != m_shared->now) { ++i; continue; }
-		if (!i->idle) m_shared->nowIdle = false;                // (what it makes for later is wanted now: it says when it is there)
+		Shared::Now *n = m_shared->Of(i->key);
+		if (!n) { ++i; continue; }
+		if (!i->idle) n->idle = false;                // (what it makes for later is wanted now: it says when it is there)
 		i = todo.erase(i);
 	}
+	for (Job &j : m_shared->todo)                              // (what is for later stays, behind)
+		if (j.ahead && std::none_of(todo.begin(), todo.end(), [&](const Job &n) { return n.key == j.key; })) todo.push_back(std::move(j));
 	m_shared->todo = std::move(todo);
 	if (!m_shared->todo.empty()) m_shared->work.notify_all();
+}
+
+void SharpView::Start()
+{
+	if (!m_shared) {
+		m_shared = std::make_shared<Shared>();
+		for (int n = std::clamp((int)std::thread::hardware_concurrency() - 1, 1, 3); n > 0; n--) m_shared->threads++, std::thread(Thread, m_shared, m_wake).detach();         // (~SharpView waits for what it is doing)
+	}
+}
+
+void SharpView::Learn(const Piece &p)
+{
+	const Known &k = m_known[(size_t)p.known];
+	if (m_memory.empty() || p.ground || p.mask || p.look || k.Large() <= kAtOnce) return;
+	const int scene = housing::Scene().first;
+	int n = 0;
+	for (const Learnt &l : m_learnt) {
+		if (l.entry == k.entry && l.name == k.name && l.p.x == p.x && l.p.y == p.y && l.p.button == p.button && l.p.flip == p.flip && l.p.zoom == p.zoom
+			&& l.p.clip.left == p.clip.left && l.p.clip.top == p.clip.top && l.p.clip.right == p.clip.right && l.p.clip.bottom == p.clip.bottom) return;
+		n += l.scene == scene;
+	}
+	if (n >= 12 || m_learnt.size() >= 80) return;
+	Learnt l;
+	l.scene = scene;
+	l.entry = k.entry;
+	l.w = k.w;
+	l.h = k.h;
+	l.name = k.name;
+	l.p = p;
+	m_learnt.push_back(std::move(l));
+	m_learnNew = true;
+}
+
+void SharpView::Remember(const std::string &file)
+{
+	m_memory = file;
+	m_learnt.clear();
+	std::ifstream f(std::filesystem::u8path(file));
+	std::string line;
+	if (!std::getline(f, line) || line != "pb-ahead 1 " + std::to_string(m_hd->Count())) return;   // (of another HD file)
+	while (m_learnt.size() < 80 && std::getline(f, line)) {
+		std::istringstream s(line);
+		Learnt l;
+		if (!(s >> l.scene >> l.entry >> l.w >> l.h >> l.p.x >> l.p.y >> l.p.clip.left >> l.p.clip.top >> l.p.clip.right >> l.p.clip.bottom >> l.p.button >> l.p.flip >> l.p.zoom)) continue;
+		s >> l.name;
+		const Rect &c = l.p.clip;
+		if (l.w < 1 || l.h < 1 || l.w > 2048 || l.h > 2048 || c.left < 0 || c.top < 0 || c.right > kW || c.bottom > kH || c.left >= c.right || c.top >= c.bottom || !(l.p.zoom > 0 && l.p.zoom < 16)) continue;
+		if (l.entry < 0 ? l.name.empty() || l.name.find_first_of("/\\:") != std::string::npos : l.entry >= (int)m_hd->Count() || m_hd->At(l.entry).w != l.w || m_hd->At(l.entry).h != l.h) continue;
+		m_learnt.push_back(std::move(l));
+	}
+}
+
+bool SharpView::Ahead()
+{
+	if (m_memory.empty() || m_W < 1) return false;
+	if (m_learnNew) {
+		m_learnNew = false;
+		std::ofstream f(std::filesystem::u8path(m_memory), std::ios::trunc);
+		f << "pb-ahead 1 " << m_hd->Count() << "\n";
+		for (const Learnt &l : m_learnt)
+			f << l.scene << ' ' << l.entry << ' ' << l.w << ' ' << l.h << ' ' << l.p.x << ' ' << l.p.y << ' ' << l.p.clip.left << ' ' << l.p.clip.top << ' ' << l.p.clip.right << ' ' << l.p.clip.bottom
+				<< ' ' << l.p.button << ' ' << l.p.flip << ' ' << l.p.zoom << ' ' << l.name << "\n";
+	}
+	size_t room = kKeep * 3 / 4;
+	for (const auto &d : m_drawn) if (d.second.used != m_count) room -= std::min(room, d.second.px.size());
+	std::vector<Job> jobs;
+	for (Learnt &l : m_learnt) {
+		int k = -1;
+		if (l.entry >= 0) k = FromPack(l.entry);
+		else {
+			for (size_t i = 0; i < m_known.size() && k < 0; i++) if (m_known[i].name == l.name) k = (int)i;
+			if (k < 0) {
+				Known q;
+				q.w = l.w;
+				q.h = l.h;
+				q.name = l.name;
+				std::error_code ec;
+				q.there = std::filesystem::is_regular_file(std::filesystem::u8path(m_hd->Folder() + "/" + q.name), ec);
+				if (!q.there) continue;
+				m_known.push_back(std::move(q));
+				k = (int)m_known.size() - 1;
+			}
+		}
+		if (m_known[(size_t)k].bad) continue;
+		l.p.known = k;
+		if (m_drawn.count(KeyOf(l.p))) continue;
+		const size_t cost = (size_t)((double)(l.p.clip.right - l.p.clip.left) * m_H / kH * (l.p.clip.bottom - l.p.clip.top) * m_H / kH * 4);
+		if (cost > room) break;
+		room -= cost;
+		Job j = JobOf(l.p);
+		j.idle = j.ahead = true;
+		jobs.push_back(std::move(j));
+	}
+	if (jobs.empty()) return false;
+	Start();
+	std::lock_guard<std::mutex> l(m_shared->m);
+	bool any = false;
+	for (Job &j : jobs) {
+		const auto same = [&](const Job &o) { return o.key == j.key; };
+		if (m_shared->Of(j.key) || std::any_of(m_shared->todo.begin(), m_shared->todo.end(), same) || std::any_of(m_shared->done.begin(), m_shared->done.end(), same)) continue;
+		m_shared->todo.push_back(std::move(j));
+		any = true;
+	}
+	if (any) m_shared->work.notify_all();
+	return any;
 }
 
 void SharpView::Throw(const std::vector<Piece> &now)
@@ -674,6 +800,7 @@ bool SharpView::Update(const std::vector<uint16_t> &shown, const ShownPictures &
 			k.big = j.big;
 			j.out.used = m_count;
 			j.out.id = ++m_ids;
+			j.out.ahead = j.ahead && j.idle;
 			if (m_drawn.count(j.key) && j.idle) continue;
 			if (!j.idle) came.push_back(Rect{std::max(0, j.clip.left), std::max(0, j.clip.top), j.clip.right, j.clip.bottom});
 			m_drawn[j.key] = std::move(j.out);

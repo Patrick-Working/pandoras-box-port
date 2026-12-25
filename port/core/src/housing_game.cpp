@@ -263,6 +263,12 @@ bool PressOpen() { return Strips() && Strips()->m_pendingSingle; }
 bool PieceInHand() { return OverlapHolds(); }
 bool Listens() { return FW().modal.empty() && (!PG().puzzle || PG().pause == 0); }
 
+std::pair<int, size_t> Scene()
+{
+	size_t h = (size_t)PG().puzzle.get();
+	for (const auto &d : FW().modal) h = h * 31 + (size_t)&*d;
+	return {FW().Current() ? (int)FW().current : 0, h};
+}
 const void *ZoomHere() { return PG().puzzle && FW().modal.empty() && dynamic_cast<CPuzzleScreen *>(FW().Current()) && !MoviePlaying() ? PG().puzzle.get() : nullptr; }
 
 int DragLift(double zoom)
@@ -691,7 +697,7 @@ bool CoverPixels(const Cover &c, std::vector<uint16_t> &px)
 	return !px.empty();
 }
 
-void ReadGame(State &s, bool magnifierOn)
+void ReadGame(State &s, bool magnifierOn, bool viewer)
 {
 	s = State();
 	ScreenFramework &f = FW();
@@ -779,7 +785,7 @@ void ReadGame(State &s, bool magnifierOn)
 	}
 	if (!puzzle || !PG().puzzle) return;
 	// in every puzzle, but not where the press itself plays and nothing is aimed or carried: Image Hole, Rotascope (the owner, 2026-12-24)
-	if (PG().typeIndex != 0 && PG().typeIndex != 2) add(s.nav, Cmd::Magnifier, Sign::Zoom, "Magnifier", 0, 0, true, magnifierOn, "Show the part under your finger enlarged.");
+	if (!viewer && PG().typeIndex != 0 && PG().typeIndex != 2) add(s.nav, Cmd::Magnifier, Sign::Zoom, "Magnifier", 0, 0, true, magnifierOn, "Show the part under your finger enlarged.");
 	auto play = [&](Cmd c, Sign g, const char *label, int face, int id, bool usable, bool lit = false, const char *hint = "") { return add(s.play, c, g, label, face, id, usable, lit, hint); };
 	auto turned = [&](const char *hint, int face, bool usable) {   // the turn the other way: the game's own picture with its sign mirrored
 		if (!s.play.empty() && s.play.back().cmd == Cmd::Rotate)

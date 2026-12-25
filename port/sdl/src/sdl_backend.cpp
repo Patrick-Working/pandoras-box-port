@@ -390,6 +390,7 @@ void Backend::ShowAgain()
 
 void Backend::Wait(uint32_t timeoutMs)
 {
+	EndHold();
 	Sint32 t = timeoutMs == pbwin::INFINITE ? -1 : (Sint32)std::min<uint32_t>(timeoutMs, 0x7fffffff);
 #ifdef __ANDROID__   // SDL's timed wait kept a whole core busy on a OnePlus 6T (4 ms at a time, the game's idle pass): a plain sleep; an input waits 4 ms at most
 	if (t > 0 && t <= 20) {
@@ -417,7 +418,40 @@ uint32_t Backend::NextDeadline()
 void Backend::Present(const pb::Surface &screen, const pb::Rect &dirty)
 {
 	if (!m_renderer && m_ownWindow) RestoreRenderer(true);   // a lost device that could not be opened again: once more
+	m_holdDrawn++;
 	if (Upload(screen, dirty)) Redraw();
+}
+
+// SNP1 (the owner, 2026-12-25): a new screen used to come in parts: the game's picture, the wood beside it, its buttons, the HD pictures one by one. Now the
+// picture before it stays until the game has been idle for three turns and all HD pictures that are seen are there. An animation that draws without ever being
+// idle is let through after a few steps, and nothing is held longer than Options::wholeScenes. The title (no screen yet) comes in two steps with the loading of
+// the game between them: its second one is the whole.
+bool Backend::Holding()
+{
+	if (!m_opt.wholeScenes || !m_wide || m_movieW) { m_holdFrom = 0; return false; }
+	const auto scene = pb::housing::Scene();
+	if (scene != m_scene) {
+		m_scene = scene;
+		m_holdFrom = NowMs();
+		m_holdDrawn = 1;
+		m_holdQuiet = 0;
+	}
+	if (m_holdFrom && (NowMs() - m_holdFrom >= m_opt.wholeScenes || (m_holdDrawn >= (scene.first > 0 ? 24 : 2) && (scene.first <= 0 || !WideHdWanted())))) m_holdFrom = 0;
+	return m_holdFrom != 0;
+}
+
+void Backend::EndHold()
+{
+	// the main menu stands complete and nobody has done anything yet: what the first screen after it would have to wait for
+	if (!m_holdFrom && m_opt.wholeScenes && m_wide && !m_movieW && ++m_still > 25 && !m_touch.Active() && !WideHdWanted()) {
+		if (m_still == 26) WideHdAhead();
+		else if (!m_ahead && m_scene.first == 100) m_ahead = !m_wide->h.Ahead();
+	}
+	if (!m_holdFrom) return;
+	if (pb::housing::Scene() == m_scene && NowMs() - m_holdFrom < m_opt.wholeScenes && (++m_holdQuiet < 3 || WideHdWanted())) return;
+	m_holdFrom = 0;
+	m_scene = pb::housing::Scene();
+	Redraw();
 }
 
 bool Backend::Upload(const pb::Surface &screen, const pb::Rect &dirty)
@@ -491,7 +525,9 @@ void Backend::Redraw()
 {
 	if (!m_renderer || !m_texture) return;
 	m_redraws++;
+	m_still = 0;
 	if (m_wide) { m_wide->zoomDraw = false; WideText(); }
+	if (Holding()) { WideSharpNow(); return; }                 // (the HD pictures are ordered all the same)
 	SDL_SetRenderDrawColor(m_renderer, 0, 0, 0, 255);
 	SDL_RenderClear(m_renderer);
 	bool nearest = m_view.integer || !m_opt.smoothWhenNotInteger;
@@ -510,6 +546,11 @@ void Backend::Redraw()
 	pb::cost::now.pictures++;
 	pb::cost::Span took(pb::cost::now.window);
 	SDL_RenderPresent(m_renderer);
+	if (const auto scene = pb::housing::Scene(); m_wide && scene != m_seenScene) {
+		m_seenScene = scene;
+		m_firsts++;
+		if (WideHdWanted()) m_firstsInParts++;
+	}
 }
 
 // ---------------------------------------------------------------- VID1: the movie (docs/PORT_VIDEO.md)
