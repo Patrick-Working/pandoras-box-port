@@ -801,6 +801,30 @@ static LRESULT ScrDialogWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)   // 0x4
 	return Dispatch(h, msg, wp, lp, true);
 }
 
+void CScreen::Shown(ShownPictures &o) const   // PORT (HDG1)
+{
+	if (!m_f99) return;
+	AddShown(o, m_surf88, 0, 0);
+	for (unsigned id : m_vec0c)
+		if (const CScreenObject *p = FW().Obj(id)) p->Shown(o);
+}
+
+void CScrDialog::Shown(ShownPictures &o) const   // PORT (HDG1)
+{
+	if (const CScreen *content = FW().Scr(m_screenId)) content->Shown(o);
+}
+
+void CMessageDialog::Shown(ShownPictures &o) const   // PORT (HDG1): as PaintDlg 0x4f4e30
+{
+	AddShown(o, m_top, 0, 0);
+	for (int i = 0, y = m_top.Height(); i < (int)m_rows; i++, y += m_left.Height()) {
+		AddShown(o, m_left, 0, y);
+		AddShown(o, m_right, m14.Width() - m_right.Width(), y);
+	}
+	AddShown(o, m_bottom, 0, m14.Height() - m_bottom.Height());
+	CScrDialog::Shown(o);
+}
+
 HWND CScrDialog::Create(RECT rc)   // 0x4f3eb0
 {
 	ScreenFramework &f = FW();

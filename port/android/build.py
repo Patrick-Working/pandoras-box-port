@@ -27,7 +27,14 @@ SDL, FREETYPE, PNG, GRADLE = (TOOLS + '/' + n for n in ('SDL3-3.4.18', 'freetype
 OUT = REPO + '/build/AND1'
 ABIS = ['arm64-v8a', 'x86_64']
 API = 26   # Android 8
-LIBS = ['libSDL3.so', 'libmain.so', 'libpb_video.so']
+LIBS = ['libSDL3.so', 'libmain.so', 'libpb_video.so', 'libpb_hd.so']
+NCNN = TOOLS + '/hdtest/ncnn/ncnn-20261020-android-vulkan'
+# HDP1 (docs/PORT_HDPHONE.md): the two upscaling models (Real-ESRGAN, BSD 3-Clause), exactly these files. No picture is in them
+MODELS_FROM = E('PB_HD_MODELS', TOOLS + '/hdtest/models').replace('\\', '/')
+MODELS = {'realesr-animevideov3-x4.param': '850a248e7c14c27e5bd8cf7265113a9441036a7db63963bb8aa5169d788a435e',
+          'realesr-animevideov3-x4.bin': '548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d',
+          'realesrgan-x4plus.param': '35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86',
+          'realesrgan-x4plus.bin': '713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf'}
 FL = 0x08000000 if os.name == 'nt' else 0   # no console window
 
 
@@ -75,7 +82,7 @@ def native(abi, jobs, targets):
     # x86_64 is only for the emulator, whose software processor reads 16 bytes where the instruction cvtps2pd reads 8: at the end of a page the app died
     # (TCH2, docs/PORT_ANDROID.md). Without vector code the compiler does not use it. The phone's build is as it was
     flat = ['-DCMAKE_CXX_FLAGS=', '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG -fno-vectorize -fno-slp-vectorize'] if abi == 'x86_64' else []   # (behind -O3, which would switch it on again)
-    cmake(PORT, build, abi, ['-DPB_MAIN_ROOT=' + MAIN, '-DPB_FFMPEG_ROOT=' + prefix + '/ffmpeg'] + flat, log, jobs, targets or ['pb_game', 'pb_video'])
+    cmake(PORT, build, abi, ['-DPB_MAIN_ROOT=' + MAIN, '-DPB_FFMPEG_ROOT=' + prefix + '/ffmpeg', '-DPB_NCNN=%s/%s' % (NCNN, abi)] + flat, log, jobs, targets or ['pb_game', 'pb_video', 'pb_hdservice'])
     warnings = sorted(set(re.findall(r'^.*warning: .*$', open(log, encoding='utf-8', errors='replace').read(), re.M)))
     print('%s: built, %d warnings%s' % (abi, len(warnings), ''.join('\n  ' + w for w in warnings)), flush=True)
     if targets: return
@@ -104,8 +111,9 @@ def icons(res):
         canvas.save('%s/mipmap-%s/ic_launcher_foreground.png' % (res, name))
 
 
-LICENCES = {'SDL3.txt': SDL + '/LICENSE.txt', 'FreeType.txt': FREETYPE + '/docs/FTL.TXT', 'libpng.txt': PNG + '/LICENSE', 'libjpeg-6a.txt': MAIN + '/third_party/jpeg6a/jpeg-6a/README',
-            'FFmpeg-pb_video.txt': PORT + '/video/LICENSE-pb_video.txt', 'FFmpeg-LGPL-2.1.txt': PORT + '/video/COPYING.LGPLv2.1', 'zlib.txt': None}
+LICENCES = {'libogg.txt': PORT + '/third_party_port/xiph/COPYING.ogg', 'libvorbis.txt': PORT + '/third_party_port/xiph/COPYING.vorbis', 'SDL3.txt': SDL + '/LICENSE.txt', 'FreeType.txt': FREETYPE + '/docs/FTL.TXT', 'libpng.txt': PNG + '/LICENSE', 'libjpeg-6a.txt': MAIN + '/third_party/jpeg6a/jpeg-6a/README',
+            'FFmpeg-pb_video.txt': PORT + '/video/LICENSE-pb_video.txt', 'FFmpeg-LGPL-2.1.txt': PORT + '/video/COPYING.LGPLv2.1',
+            'start_font-OFL.txt': PORT + '/app/LICENSE-start_font.txt', 'zlib.txt': None, 'ncnn.txt': PORT + '/hd/licences/ncnn.txt', 'glslang.txt': PORT + '/hd/licences/glslang.txt', 'Real-ESRGAN.txt': PORT + '/hd/licences/Real-ESRGAN.txt'}
 
 
 def licences(to):
@@ -116,6 +124,14 @@ def licences(to):
     text = h[h.index('/*') + 2:h.index('*/')]
     if 'Permission is granted' not in text: sys.exit('no licence text for zlib')
     open(to + '/zlib.txt', 'w', encoding='utf-8').write(text.strip() + '\n')
+
+
+def models(to):
+    os.makedirs(to, exist_ok=True)
+    for n, sha in MODELS.items():
+        b = open(MODELS_FROM + '/' + n, 'rb').read()
+        if hashlib.sha256(b).hexdigest() != sha: sys.exit('not the model that was tested: ' + n)
+        open(to + '/' + n, 'wb').write(b)
 
 
 def signing_key():
@@ -133,7 +149,7 @@ def signing_key():
 
 
 ALLOWED = [r'AndroidManifest\.xml', r'resources\.arsc', r'classes\d*\.dex', r'META-INF/(MANIFEST\.MF|TEST\.(SF|RSA)|com/android/build/gradle/app-metadata\.properties)',
-           r'res/[A-Za-z0-9_\-/]+\.(xml|png)', r'lib/%s/(' + '|'.join(re.escape(n) for n in LIBS) + r')'] + ['assets/licences/' + re.escape(n) for n in LICENCES]
+           r'res/[A-Za-z0-9_\-/]+\.(xml|png)', r'lib/%s/(' + '|'.join(re.escape(n) for n in LIBS) + r')'] + ['assets/licences/' + re.escape(n) for n in LICENCES] + ['assets/models/' + re.escape(n) for n in MODELS]
 
 
 PRIVATE = re.compile(rb'(?i)(?:[a-z]:|/[a-z])[/\\](?:users|pandora)[a-z0-9_\-]*[/\\][\x21-\x7e]{0,60}')   # paths of the machine it was built on (the user's name is in them)
@@ -152,11 +168,12 @@ def check_apk(path, abi):
             names.add(i.filename)
             for m in sorted(set(PRIVATE.findall(z.read(i)))): bad.append('a folder of this machine in %s: %s' % (i.filename, m.decode('latin1')))
             most = 16 << 20 if i.filename.startswith('lib/') else 8 << 20 if i.filename.startswith('classes') else 256 << 10
+            if i.filename.startswith('assets/models/') and sha(z.read(i)).hex() == MODELS.get(i.filename[14:]): most = i.file_size
             if not any(re.fullmatch(a.replace('%s', re.escape(abi)), i.filename) for a in ALLOWED): bad.append('not on the list: ' + i.filename)
             elif i.file_size > most: bad.append('too large: %s (%d bytes)' % (i.filename, i.file_size))
             for p in disc.get(i.file_size, []):
                 if sha(z.read(i)) == sha(open(p, 'rb').read()): bad.append('a file of the disc: %s = %s' % (i.filename, os.path.basename(p)))
-    for n in ['lib/%s/%s' % (abi, n) for n in LIBS] + ['assets/licences/' + n for n in LICENCES]:
+    for n in ['lib/%s/%s' % (abi, n) for n in LIBS] + ['assets/licences/' + n for n in LICENCES] + ['assets/models/' + n for n in MODELS]:
         if n not in names: bad.append('missing: ' + n)
     if not bad: print('%s: %d files, all on the list, none equal to one of the %d files of the disc' % (os.path.basename(path), len(names), sum(map(len, disc.values()))))
     return bad
@@ -167,6 +184,7 @@ def apk(abis):
     shutil.rmtree(generated, ignore_errors=True)
     icons(generated + '/res')
     licences(generated + '/assets/licences')
+    models(generated + '/assets/models')
     env = dict(os.environ, JAVA_HOME=JAVA, ANDROID_HOME=SDK, ANDROID_SDK_ROOT=SDK, GRADLE_USER_HOME=TOOLS + '/gradle-home', ANDROID_USER_HOME=TOOLS + '/android-home')
     os.makedirs(env['ANDROID_USER_HOME'], exist_ok=True)
     key, code = signing_key(), int(time.time() // 60)   # (the version code: minutes since 1970, so every build is newer than the one before)
@@ -175,8 +193,8 @@ def apk(abis):
         if os.path.exists(to): os.remove(to)
         made = '%s/gradle/%s/outputs/apk/debug' % (OUT, abi)
         shutil.rmtree(made, ignore_errors=True)
-        run([GRADLE + '/bin/gradle' + ('.bat' if os.name == 'nt' else ''), '--no-daemon', '--console=plain', '--max-workers=3', '-p', HERE, '--project-cache-dir', OUT + '/gradle-cache',
-             '-PpbOut=' + OUT, '-PpbSdl=' + SDL, '-PpbNdk=' + NDK, '-PpbAbi=' + abi, '-PpbKey=' + key, '-PpbVersion=' + version(), '-PpbCode=%d' % code, 'assembleDebug'],
+        run([GRADLE + '/bin/gradle' + ('.bat' if os.name == 'nt' else ''), '--no-daemon', '--console=plain', '--max-workers=%s' % E('PB_JOBS', '3'), '-p', HERE, '--project-cache-dir', OUT + '/gradle-cache',
+             '-PpbOut=' + OUT, '-PpbSdl=' + SDL, '-PpbNdk=' + NDK, '-PpbAbi=' + abi, '-PpbKey=' + key, '-PpbVersion=' + version(), '-PpbCode=%d' % code] + (['-PpbId=' + E('PB_APP_ID')] if E('PB_APP_ID') else []) + ['assembleDebug'],
             fresh('%s/logs/gradle_%s.log' % (OUT, abi)), env)
         found = glob.glob(made + '/*.apk')
         if len(found) != 1: sys.exit('no APK: ' + repr(found))

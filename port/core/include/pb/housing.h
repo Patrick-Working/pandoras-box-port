@@ -26,6 +26,9 @@ enum class Cmd {
 	None, Menu, Back, Help, Magnifier, Rotate, RotateBack, Flip, ViewLeft, ViewRight, Grid, Slow, Normal, Fast, Blue, Yellow, Red, Green, Eraser, ClearAll, Animate, Remove, Pause, Hint, Restart, Free,
 	Labels,          // the housing's own row under the menu's: the names under the buttons on or off
 	Hd,              // and the sharper pictures on or off (only when there are any)
+	HdWork,          // HDP1: the row that opens the box "HD Textures", and that box's own buttons
+	HdGui, HdAll, HdStart, HdStop, HdClose,   // Interface Only, Everything, Go On, Stop, Back
+	HdPack,          // PACK1: the row "Load HD Pack"
 	Row0 = 100   // Row0 + i: the i-th row of the open drop menu
 };
 const char *NameOf(Cmd c);           // "menu", "rotate-back", "row0" ... (tests, logs)
@@ -59,6 +62,7 @@ struct Item {
 struct State {
 	std::vector<Item> nav, play;      // left side, right side
 	std::vector<Item> rows;           // the drop menu's rows that can be chosen (only while it is open)
+	bool page = false;                // HDP1: ROWS are the buttons of the box "HD Textures", at its foot
 	std::string title, foot;          // the plate's first and last field
 	std::string status;               // the game's status line as it stands now ("" = empty)
 	int rails = 0;                    // what the game's picture has at its edges (Art::Panel)
@@ -67,12 +71,42 @@ struct State {
 	std::vector<unsigned> never;      // the game's small buttons that can do nothing in this puzzle, whatever happens (docs/PORT_WIDE.md has the proof)
 	bool movie = false;               // WID2: a movie runs: no buttons, a press anywhere is the game's (it ends the movie)
 };
+// HDP1 (docs/PORT_HDPHONE.md): what makes the sharper pictures on this device, as the menu's box "HD Textures" shows it. It works on its own, in another process
+class HdWork {
+public:
+	virtual ~HdWork() = default;
+	enum Kind { Idle, Works, Waits, Finished, Failed };          // Idle: never begun, or stopped
+	struct State {
+		Kind kind = Idle;
+		bool gui = false;                                        // what was chosen last: the interface only. All the rest is about that part
+		double share = 0;                                        // 0..1
+		std::string time;                                        // "about 50 minutes left"
+		std::string timeGui, timeAll;                            // "about 17 minutes": what each choice would take now; empty: nothing is left of it
+		std::string why;                                         // Waits, Failed: one sentence
+		bool operator==(const State &o) const { return kind == o.kind && gui == o.gui && timeGui == o.timeGui && timeAll == o.timeAll && (int)(share * 1000) == (int)(o.share * 1000) && time == o.time && why == o.why; }
+	};
+	virtual State Now() = 0;                                     // cheap: asked with each look at the game's state
+	virtual void Start(bool gui) = 0;                            // GUI: Interface Only; else Everything
+	virtual void Look() {}                                       // pictures came from somewhere else: count anew what is there
+	virtual void Stop() = 0;
+	virtual void Tick() {}                                       // a few times a second, from the back end
+};
 void ReadGame(State &s, bool magnifierOn);
 bool MoviePlaying();
+bool Listens();                       // (TCH3) the open puzzle hears the mouse now: no pause, no box (true also when there is none)
+bool LiftDeaf();                      // Slices, before it has taken the pointer: it hears a lift only over its own window, and waits for it for ever
 // TCH2: how far above a finger the piece it drags is to stand, in frame pixels (0: no piece is being dragged at this moment). Focus Point has none: its
 // piece stays where it is until the exchange
-int DragLift();
+int DragLift(double zoom = 1);         // (TCH3: ZOOM times enlarged the finger hides so much less of the picture)
+const void *ZoomHere();               // TCH3: which puzzle: a puzzle stands on the screen, nothing in front of it, no film: two fingers may enlarge its picture
 bool AimsFirst();                     // Find and Fill: a press fills at once, so with the magnifier on the finger points and the lift presses
+// TCH3: Overlap with nothing in the hand: the stack whose top piece Rotate turns (-1: none), the one the player used last, else the first with a piece; and
+// its place in the frame, for the thin gold frame round it (false: none now)
+int TurnStack();
+bool TurnMark(int &left, int &top, int &width, int &height);
+extern int g_turnPlant;               // tests only: 1 = always the first stack
+bool PressOpen();                      // (TCH3) Jesse's Strips: a press on one of several chosen strips waits for a move or the lift, without the capture: a lift
+                                      // beside the puzzle would not be heard, and the strips would hang on the pointer from its next move on
 bool PieceInHand();                   // Overlap: a piece hangs on the pointer: it must not be parked outside the picture
 // a place in the game's picture where a small button is not to be seen, nor reached by the person's own pointer. The wood that is under it
 // comes from the screen's own background picture
@@ -176,6 +210,8 @@ public:
 	bool PointerDown(double x, double y);
 	bool PointerMove(double x, double y);
 	bool PointerUp(double x, double y);
+	// TCH3: a second finger while the first one carries a piece: a press on a button that turns it works at once. true = it was one
+	bool PressTurn(double x, double y);
 	void PointerCancel();                                     // the system took the pointer: nothing is done
 	void Hover(double x, double y);                           // the mouse, no button held: the button under it lights up as the game's own do
 	Cmd Hovered() const { return m_hover; }
@@ -203,6 +239,14 @@ public:
 	void SetLabels(bool on) { m_labels = on; }
 	bool HdOn() const { return m_art.SharpShown(); }          // the sharper pictures are there and shown
 	void SetHd(bool on);
+	void NewSharp(std::shared_ptr<const HdUi> hd, Directory *screens);   // the file hdui was made or has grown: all drawn from it is drawn again
+	void OfferPack(bool on) { m_packRow = on; }               // PACK1: "Load HD Pack", a row of the menu, or a button in the box of UseWork (its pages are the program's, not the housing's)
+	bool TakePack();                                          // it was pressed, and the menu is closed: once
+
+	void UseWork(std::shared_ptr<HdWork> w) { m_work = std::move(w); }   // null: this device cannot make them, no row
+	HdWork *Work() const { return m_work.get(); }
+	bool WorkPage() const { return m_page && MenuOpen(); }
+	std::vector<std::string> PageWords() const;                // (tests) every line the box shows
 
 	bool MagnifierOn() const { return m_magnifier; }
 	bool Magnifies() const;                                   // it is on, and this puzzle has its button now
@@ -236,6 +280,11 @@ private:
 	Box m_free, m_frame, m_left, m_right;                      // (m_free: the output without a cut-out)
 	Cmd m_held = Cmd::None, m_hover = Cmd::None, m_over = Cmd::None;
 	bool m_labels = false;
+	std::shared_ptr<HdWork> m_work;
+	HdWork::State m_now;
+	bool m_page = false;
+	void PaintPage(Picture &o) const;
+	bool m_packRow = false, m_packAsked = false;
 	bool m_down = false, m_inside = false, m_magnifier = false;
 	std::deque<Step> m_steps;
 	std::map<int, Picture> m_panel;                           // by side and plate

@@ -123,7 +123,7 @@ public:
 	bool LoadRim(File &f);                                      // 0x47f1f0
 
 	// ---- pixels and fills
-	ColorRef GetPixel(uint32_t x, int y);                       // 0x47f7f0 as a COLORREF
+	ColorRef GetPixel(uint32_t x, int y) const;                  // 0x47f7f0 as a COLORREF
 	void SetPixel(uint32_t x, int y, ColorRef c);               // 0x47fa10 from a COLORREF
 	void Clear(ColorRef c);                                     // 0x47fcb0
 	bool FillRect(const Rect *r, ColorRef c);                   // 0x47e390

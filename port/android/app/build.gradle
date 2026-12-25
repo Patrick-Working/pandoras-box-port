@@ -21,7 +21,7 @@ android {
     buildToolsVersion = '34.0.0'
     ndkPath = need('pbNdk')   // (for taking the symbols out of the libraries)
     defaultConfig {
-        applicationId = 'org.pbport.game'
+        applicationId = project.hasProperty('pbId') ? project.property('pbId').toString() : 'org.pbport.game'   // (PB_APP_ID: a second copy with data of its own, for tests)
         minSdk = 26
         targetSdk = 35
         versionCode = need('pbCode') as int

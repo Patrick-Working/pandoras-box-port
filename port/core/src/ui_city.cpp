@@ -536,6 +536,31 @@ bool CCityScreen::Paint(const PAINTSTRUCT &ps)   // 0x4053e0
 	return StatusBarDraw();
 }
 
+void CCityScreen::Shown(ShownPictures &o) const   // PORT (HDG1): as Paint 0x4053e0; the photograph is left out while it slides
+{
+	if (!m_f99) return;
+	AddShown(o, m_surf88, 0, 0);
+	if (m_wipeDir != 0 || m_facesOn) {
+		if (m_wipeDir == 0) AddShown(o, m_surf864, 10, 0x41);
+		AddShown(o, m_title, 0x8e, 0x19);
+	} else {
+		AddShown(o, m_surf85c, 0x8e, 0x19);
+	}
+	for (unsigned id : m_vec0c)
+		if (const CScreenObject *p = Obj(id)) p->Shown(o);
+	if (m_panelShown) {
+		const int r = 0x8e + m_surf85c.Width(), b = 0x19 + m_surf85c.Height();
+		AddShown(o, m_corner[0], 0x8e, 0x19);
+		AddShown(o, m_corner[1], 0x8e, b - m_corner[1].Height());
+		AddShown(o, m_corner[2], r - m_corner[2].Width(), 0x19);
+		AddShown(o, m_corner[3], r - m_corner[3].Width(), b - m_corner[3].Height());
+	}
+	for (int i = 0; i < 10; i++)
+		if (CScreenObject *p = Obj((unsigned)(i + 0x1f8))) AddShown(o, m_icons[i], p->GetRect()->left, p->GetRect()->top);
+	if (m_808)
+		if (CScreenObject *p = Obj(0x206)) AddShown(o, m_surf8bc, p->GetRect()->left, p->GetRect()->top);
+}
+
 void CCityScreen::Tick()   // 0x406e80
 {
 	if (evlog::On()) {   // PORT14: the fly-outs in flight, read at the entry as the hook does (docs/EVENT_LOG.md v5)

@@ -12,6 +12,8 @@
 
 namespace pbapp {
 
+struct StartHooks;                               // start_flow.h
+
 extern const char *const kVersion;
 
 struct AppHooks {   // (tests only; the program passes none)
@@ -22,6 +24,8 @@ struct AppHooks {   // (tests only; the program passes none)
 	// VID1: the decoder library for the movies; empty: the movies are skipped (the program itself takes the one beside it)
 	std::string videoLibrary;
 	std::function<void(pb::MoviePlayer &)> takeMovies;   // the player before the game starts
+	const StartHooks *pack = nullptr;        // PACK1: the pages of "Load HD Pack" are moved by these
+	const StartHooks *start = nullptr;       // ISO2: the first-start window is used on the dummy driver too, and moved by these
 };
 
 // exit codes

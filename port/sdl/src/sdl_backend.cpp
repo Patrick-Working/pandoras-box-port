@@ -99,7 +99,11 @@ bool Backend::ToFrame(double wx, double wy, int *fx, int *fy) const
 {
 	double px = m_winW > 0 ? wx * m_pixW / m_winW : wx;
 	double py = m_winH > 0 ? wy * m_pixH / m_winH : wy;
-	return pb::WindowToFrame(m_view, m_frameW, m_frameH, px, py, fx, fy, true);
+	if (m_zoom > 1) {                                          // (what is not seen cannot be reached)
+		px = std::min(std::max(px, (double)m_view.x), m_view.x + m_view.w - 1.0);
+		py = std::min(std::max(py, (double)m_view.y), m_view.y + m_view.h - 1.0);
+	}
+	return pb::WindowToFrame(WidePlant == 40 ? m_view : CurrentViewport(), m_frameW, m_frameH, px, py, fx, fy, true);
 }
 
 // ---------------------------------------------------------------- keys
@@ -297,7 +301,7 @@ void Backend::HandleEvent(const SDL_Event &e)
 	case SDL_EVENT_WINDOW_FOCUS_GAINED:
 	case SDL_EVENT_DID_ENTER_FOREGROUND:
 		pbwin::SetAppActive(true);
-		WideReturn();
+		ShowAgain();
 		return;
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
 		if (m_opt.pauseInBackground) pbwin::SetAppActive(false);   // (else: SDL has let go of the held keys and buttons itself)
@@ -312,7 +316,7 @@ void Backend::HandleEvent(const SDL_Event &e)
 	case SDL_EVENT_WINDOW_RESTORED:
 	case SDL_EVENT_WINDOW_MAXIMIZED:
 		pbwin::SetMinimized(false);
-		if (!m_opt.pauseInBackground) pbwin::SetAppActive(true), WideReturn();
+		if (!m_opt.pauseInBackground) pbwin::SetAppActive(true);
 		return;
 	case SDL_EVENT_QUIT:
 	case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -354,7 +358,22 @@ void Backend::Pump()
 {
 	SDL_Event e;
 	while (SDL_PollEvent(&e)) HandleEvent(e);
-	m_touch.Tick(NowMs());
+	const uint64_t now = NowMs();
+	m_touch.Tick(now);
+	if (m_againLeft > 0 && now >= m_againAt) {
+		m_againLeft--;
+		m_againAt = now + 150;
+		Redraw();
+	}
+}
+
+// Back in front: Android gives the app a new, empty surface, and a screen that stands still draws nothing by itself, so the player saw black until the
+// first tap. The surface may come later than the event: the picture is shown at once and ten times more, 150 ms apart.
+void Backend::ShowAgain()
+{
+	m_againLeft = 10;
+	m_againAt = NowMs() + 150;
+	Redraw();
 }
 
 void Backend::Wait(uint32_t timeoutMs)
@@ -456,13 +475,17 @@ void Backend::SetFullscreen(bool on)
 void Backend::Redraw()
 {
 	if (!m_renderer || !m_texture) return;
+	m_redraws++;
+	if (m_wide) m_wide->zoomDraw = false;
 	SDL_SetRenderDrawColor(m_renderer, 0, 0, 0, 255);
 	SDL_RenderClear(m_renderer);
-	bool nearest = m_view.integer || !m_opt.smoothWhenNotInteger;
+	const pb::Viewport &look = CurrentViewport();
+	bool nearest = look.integer || !m_opt.smoothWhenNotInteger;
 	SDL_SetTextureScaleMode(m_texture, nearest ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
-	SDL_FRect dst{(float)m_view.x, (float)m_view.y, (float)m_view.w, (float)m_view.h};
+	SDL_FRect dst{(float)look.x, (float)look.y, (float)look.w, (float)look.h};
+	if (m_wide) WideClip(true);
 	SDL_RenderTexture(m_renderer, m_texture, nullptr, &dst);
-	if (m_wide) WideSharp();
+	if (m_wide) { WideSharp(); WideClip(false); }
 	if (m_movieW) DrawMovie(nearest);
 	if (m_wide) WideDraw();
 	SDL_RenderPresent(m_renderer);
@@ -579,7 +602,11 @@ void Backend::WarpMouse(int x, int y)
 {
 	if (!m_window) return;
 	double wx, wy;
-	pb::FrameToWindow(m_view, m_frameW, m_frameH, x, y, &wx, &wy);
+	pb::FrameToWindow(CurrentViewport(), m_frameW, m_frameH, x, y, &wx, &wy);
+	if (m_zoom > 1) {
+		wx = std::min(std::max(wx, (double)m_view.x), m_view.x + m_view.w - 1.0);
+		wy = std::min(std::max(wy, (double)m_view.y), m_view.y + m_view.h - 1.0);
+	}
 	if (m_pixW > 0) wx = wx * m_winW / m_pixW;
 	if (m_pixH > 0) wy = wy * m_winH / m_pixH;
 	SDL_WarpMouseInWindow(m_window, (float)wx, (float)wy);

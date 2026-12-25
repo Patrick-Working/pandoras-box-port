@@ -305,6 +305,23 @@ LRESULT CScrMediaView::HandleMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool
 	return 0;
 }
 
+int CScrMediaView::ScrolledBy() const { return m_scale > 0 ? Ftol((double)((float)m_pos / m_scale)) : 0; }   // PORT (HDG1), as Draw
+
+void CScrMediaView::Shown(ShownPictures &o) const   // PORT (HDG1): the tiles under the text, as Draw and TileBackground lay them; then the arrows
+{
+	const int th = m_tile.Height(), off = ScrolledBy(), w = std::min(m_tile.Width(), m_text.Width());
+	if (!m_tile.HasPixels() || th <= 0 || off < 0) return;
+	const int end = std::min((int)m_rc.bottom, (int)m_rc.top + m_text.Height() - off);
+	for (int y = m_rc.top - off % th; y < end; y += th) {
+		AddShown(o, m_tile, m_rc.left, y);
+		RECT &c = o.back().clip;
+		c = RECT{c.left, std::max(c.top, m_rc.top), m_rc.left + w, std::min((int)c.bottom, end)};
+	}
+	if (!m_hasBar) return;
+	AddShown(o, m_up[m_pressed == -2 && m_nHot == -2], m_rc.right - 0x17, m_rc.top);
+	AddShown(o, m_down[m_pressed == -3 && m_nHot == -3], m_rc.right - 0x17, m_rc.bottom - 0x17);
+}
+
 bool CScrMediaView::Draw(const PAINTSTRUCT &ps)   // 0x508930
 {
 	(void)ps;   // (a zero paint rectangle: the original filled in the media window's size; nothing reads it after)

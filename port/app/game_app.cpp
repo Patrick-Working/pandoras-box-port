@@ -4,6 +4,9 @@
 #include "pb/cursors.h"
 #include "pb/housing.h"
 #include "first_start.h"
+#include "hd_work.h"
+#include "hd_pack.h"
+#include "start_flow.h"
 #include "pb/font.h"
 #include "pb/game_files.h"
 #include "pb/hdui.h"
@@ -16,6 +19,7 @@
 #include "pb/test_log.h"
 #include "pb/ui.h"
 #include "pb/video_library.h"
+#include "pb/wave_pack.h"
 
 #include <SDL3/SDL.h>
 
@@ -24,6 +28,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 namespace pbapp {
@@ -31,7 +36,7 @@ namespace pbapp {
 namespace fs = std::filesystem;
 using namespace pbwin;
 
-const char *const kVersion = "0.4.1";
+const char *const kVersion = "0.5.1";
 
 namespace {
 
@@ -39,9 +44,12 @@ const char *const kTitle = "Pandora's Box";
 // WinMain's idle pass is Sleep(2) + IdleTick 0x441910; Windows 98's Sleep(2) took a timer tick. Waiting for the next event at most this
 // long keeps the same work without burning a core
 const uint32_t kIdleWaitMs = 4;
+const char *const kOwnMark = "unpacked_by_pb_game.txt";   // OGG1: in a folder whose files the port has unpacked itself
+
+void MarkOwn(const fs::path &folder) { std::ofstream(folder / kOwnMark) << "The files here were unpacked from a disc image by pb_game. It may make its sound files smaller.\n"; }
 
 struct Args {
-	std::string data, user, iso;
+	std::string data, user, iso, hdpack;
 	bool fullscreen = false, help = false, version = false, test = false;
 	std::string view, labels, hd;                       // WID2: "" = as kept in pb_port.ini
 	std::string error;
@@ -55,6 +63,9 @@ Args Parse(int argc, char **argv)
 		if (s == "--data" || s == "--user" || s == "--iso") {
 			if (i + 1 >= argc) a.error = s + (s == "--iso" ? " needs a file" : " needs a folder");
 			else (s == "--data" ? a.data : s == "--user" ? a.user : a.iso) = argv[++i];
+		} else if (s == "--hdpack") {                          // PACK1
+			if (i + 1 >= argc) a.error = s + " needs a file";
+			else a.hdpack = argv[++i];
 		} else if (s == "--view" || s == "--labels" || s == "--hd") {
 			const bool view = s == "--view";
 			const std::string v = i + 1 < argc ? argv[++i] : "";
@@ -104,7 +115,9 @@ bool HoldsAll()
 	return pb::os::Exists("data:\\screens.rof") && pb::os::Exists("data:\\pandora.rof") && pb::os::Exists("data:\\pandora.eul");
 }
 
-int FindFolders(const Args &a, Folders &out)
+void FirstSize(bool wide, int &w, int &h);   // (below)
+
+int FindFolders(const Args &a, Folders &out, const StartHooks *start)
 {
 	std::error_code ec;
 	if (!a.user.empty()) out.user = FromUtf8(a.user);
@@ -149,11 +162,33 @@ int FindFolders(const Args &a, Folders &out)
 		}
 		targets.push_back(out.user / "disc");
 		std::string imageNote;
+		const bool windows = start || pbsdl::CanShowWindows();
+		// ISO2 (docs/PORT_ISO.md): with a window everything about an image happens in it; IMAGE "": the player is asked. False: the player has quit
+		auto window = [&](const fs::path &image) {
+			StartOptions o;
+			o.targets = targets;
+			o.downloads = out.user / "download";
+#ifdef __ANDROID__   // (the app's own folder that a PC sees over the cable; Android shows an app nothing of what others put into Downloads)
+			if (const char *e = SDL_GetAndroidExternalStoragePath()) o.look.push_back(FromUtf8(e));
+#else
+			if (const char *d = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS)) o.look.push_back(FromUtf8(d));
+			o.look.push_back(out.user);
+#endif
+			o.image = image;
+			o.hooks = start;
+			o.fullscreen = a.fullscreen;
+			FirstSize(true, o.w, o.h);
+			fs::path t;
+			std::string why;
+			if (RunStartWindow(o, t, &why)) MarkOwn(t), attempt(t, "copied from the disc image", false, true);
+			else if (!why.empty()) pbsdl::ShowNotice(kTitle, "The window for choosing the disc image cannot be opened: " + why);
+			return found;
+		};
 		auto copy = [&](const fs::path &image) {
 			for (const fs::path &t : targets) {
 				std::string why;
-				const Copy c = CopyWithWindow(image, t, &why);
-				if (c == Copy::Done) attempt(t, "copied from the disc image", false, true);
+				const Copy c = CopyFromImage(image, t, nullptr, &why);
+				if (c == Copy::Done) MarkOwn(t), attempt(t, "copied from the disc image", false, true);
 				if (found) return true;
 				imageNote = ToUtf8(image) + ":\n" + (why.empty() ? "the game's files are not complete in it" : why);
 				if (c == Copy::Stopped || c == Copy::Damaged || c == Copy::NotTheGame) return false;   // (no room, not writable: the next folder)
@@ -162,7 +197,8 @@ int FindFolders(const Args &a, Folders &out)
 		};
 		if (!a.iso.empty()) {
 			for (const fs::path &t : targets) attempt(t, "copied earlier", false, true);
-			if (!found && !copy(FromUtf8(a.iso))) {
+			if (!found && windows) { if (!window(FromUtf8(a.iso))) return kNoData; }
+			else if (!found && !copy(FromUtf8(a.iso))) {
 				pbsdl::ShowNotice(kTitle, "The disc image cannot be used.\n\n" + imageNote);
 				return kNoData;
 			}
@@ -177,27 +213,15 @@ int FindFolders(const Args &a, Folders &out)
 				std::string why;
 				if (found) break;
 				if (ImageHoldsGame(i, &why)) {
-					if (!copy(i)) {
+					if (windows) { if (!window(i)) return kNoData; }
+					else if (!copy(i)) {
 						pbsdl::ShowNotice(kTitle, "The disc image cannot be used.\n\n" + imageNote);
 						return kNoData;
 					}
 				} else tried.push_back(ToUtf8(i) + "  (" + why + ")");
 			}
 		for (const std::string &d : found ? std::vector<std::string>() : pbsdl::DiscDrives()) attempt(FromUtf8(d), "disc drive", false, true);
-		while (!found) {
-#ifdef __ANDROID__   // AND1: (the address of the picked file says nothing to a person)
-			const fs::path i = AskForImage((imageNote.empty() ? std::string("Welcome! This app needs the files of your own Pandora's Box disc.")
-				: "That did not work: " + imageNote.substr(imageNote.find('\n') + 1) + ".") + "\n\nChoose an image of the disc (a file ending in .iso, .bin or .img). Its files are copied "
-				"into the app once (about 540 MB); after that the image is no longer needed.");
-#else
-			std::string t = imageNote.empty() ? "The files of the game were not found." : "This disc image cannot be used:\n" + imageNote;
-			const fs::path i = AskForImage(t + "\n\nThis program needs your own Pandora's Box disc. Choose an image of it (ISO), or quit and put the ISO or the disc's DATA folder "
-				"beside the program.\n\nThe files are copied once (about 540 MB).");
-#endif
-			if (i.empty()) break;
-			copy(i);
-		}
-		if (!found && pbsdl::CanShowWindows()) return kNoData;   // (the player chose Quit)
+		if (!found && windows && !window(fs::path())) return kNoData;   // (the player chose Quit)
 	}
 	if (!found) {
 		std::string t = "The files of the game were not found.\n\nThe program needs the DATA folder of the Pandora's Box disc (the one with PANDORA.EXE in it). Looked in:\n";
@@ -259,7 +283,7 @@ std::shared_ptr<const pb::housing::HdUi> FindSharp(const fs::path &user)
 		std::error_code ec;
 		if (!fs::is_regular_file(p, ec)) continue;
 		std::string why = "too large";
-		std::shared_ptr<const pb::housing::HdUi> o;
+		std::shared_ptr<pb::housing::HdUi> o;
 		try {
 			const uintmax_t n = fs::file_size(p, ec);
 			if (!ec && n <= pb::housing::HdUi::kMost) {
@@ -269,11 +293,43 @@ std::shared_ptr<const pb::housing::HdUi> FindSharp(const fs::path &user)
 				else why = "cannot be read";
 			}
 		} catch (const std::exception &x) { why = x.what(); }
+		if (o) o->SetFolder(ToUtf8(p.parent_path() / "hdpics"));   // (HDG1: the large pictures, one file each; it need not be there)
 		if (o) return o;
 		SDL_Log("pb: hdui is not used: %s", why.c_str());
 	}
+	if (HdFileWork::AnyPicture(user)) {                        // HDP1: single pictures are there, the file not yet
+		auto o = pb::housing::HdUi::Nothing();
+		o->SetFolder(ToUtf8(user / "hdpics"));
+		return o;
+	}
 	return nullptr;
 }
+
+// OGG1 (docs/PORT_AUDIO_SPACE.md): packs the sound files of the port's own unpacked copy while the game runs, slowly, one after the other. The copy
+// lies in the players' folder ("disc": only the port writes there) or beside the program ("cd": only with the mark the port left when it unpacked it)
+bool OwnCopy(const Folders &dir)
+{
+	std::error_code ec;
+	const fs::path root = dir.data.parent_path();
+	return fs::equivalent(root, dir.user / "disc", ec) || fs::is_regular_file(root / kOwnMark, ec);
+}
+struct SoundPacker {
+	std::atomic<bool> stop{false};
+	std::thread worker;
+	explicit SoundPacker(const Folders &dir)
+	{
+		if (!OwnCopy(dir)) return;
+		worker = std::thread([this, data = dir.data] {
+			SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+			for (int i = 0; i < 100 && !stop; i++) SDL_Delay(100);   // (the game starts first)
+			if (stop) return;
+			const Uint64 t = SDL_GetTicks();
+			const pb::audio::PackCount c = pb::audio::PackFolder(data, stop);
+			if (c.done || c.failed) SDL_Log("pb: %d sound files packed, %d left for later, %d MB -> %d MB, %d s", c.done, c.failed, (int)(c.before >> 20), (int)(c.after >> 20), (int)((SDL_GetTicks() - t) / 1000));
+		});
+	}
+	~SoundPacker() { stop = true; if (worker.joinable()) worker.join(); }
+};
 
 // the window's first size: 800 x 600 (WIDE: 1280 x 720) at the desktop's scale, as large as the desktop leaves room for
 void FirstSize(bool wide, int &w, int &h)
@@ -346,6 +402,13 @@ void AndroidKeyboard(pbsdl::Backend &b)
 }
 #endif
 
+// why no pack can be loaded now ("": it can): the phone's own work writes the same files
+std::string Busy(pb::housing::HdWork *work)
+{
+	const auto kind = work ? work->Now().kind : pb::housing::HdWork::Idle;
+	return kind == pb::housing::HdWork::Works || kind == pb::housing::HdWork::Waits ? "This device is making HD pictures at the moment. Stop that first, then load the HD pack." : "";
+}
+
 int Play(const Args &a, const Folders &dir, const AppHooks *hooks)
 {
 	pb::App &app = pb::TheApp();
@@ -374,7 +437,8 @@ int Play(const Args &a, const Folders &dir, const AppHooks *hooks)
 		pb::Settings ini;
 		if (ini.Load() && ini.GetInt("PauseInBackground", 0)) opt.pauseInBackground = true;
 	}
-	const View view = ReadView(a);
+	SoundPacker packer(dir);
+	View view = ReadView(a);
 	opt.wide = view.wide;
 #ifdef __ANDROID__   // AND1: the keyboard comes only for a name (AndroidKeyboard); the system may end an app in the background without a word: saved when it goes there
 	opt.textInputAlways = false;
@@ -420,10 +484,39 @@ int Play(const Args &a, const Folders &dir, const AppHooks *hooks)
 		[&] { app.SaveForTermination(); });
 	if (pb::font::LoadGameFonts() < 1) return damaged("Missing: the fonts (*.TTF).");
 	if (files.Init(pb::RootConfig{dir.user, dir.data}) != pb::GameFiles::Status::Ok) return damaged("Missing: PANDORA.EXE.");
+	FinishPack(dir.user);                                       // PACK1: (the program was killed while a pack was being loaded)
+	const std::shared_ptr<pb::housing::HdWork> making = MakeHdWork(dir.user, dir.data, [&files, user = dir.user, b = backend.get()] {   // HDP1
+		std::vector<std::unique_ptr<pb::MultiDirectory>> s;
+		if (pb::OpenNested(files.Root(), "screens", s) && !s.empty()) b->NewSharp(FindSharp(user), s.back().get());
+	});
+	if (!a.hdpack.empty()) {
+		if (RunPackWindow(backend->Window(), dir.user, Busy(making.get()), hooks ? hooks->pack : nullptr, FromUtf8(a.hdpack))) {
+			if (making) making->Look();                            // (what the pack has need not be made any more)
+			if (!view.hd) KeepHd(view.hd = true);
+		}
+		SDL_Event e;                                               // (the window may have another size now)
+		SDL_zero(e);
+		e.type = SDL_EVENT_WINDOW_RESIZED;
+		e.window.windowID = SDL_GetWindowID(backend->Window());
+		SDL_PushEvent(&e);
+	}
 	if (view.wide) {                                            // the panels stand from the start picture on
 		std::vector<std::unique_ptr<pb::MultiDirectory>> screens;
 		const bool there = pb::OpenNested(files.Root(), "screens", screens) && !screens.empty();
 		backend->OpenWide(there ? screens.back().get() : nullptr, view.labels, KeepLabels, FindSharp(dir.user), view.hd, KeepHd);
+		backend->TheHousing()->UseWork(making);
+		backend->OfferPack([&files, user = dir.user, b = backend.get(), hooks] {   // PACK1 (docs/PORT_HDPACK.md)
+			pb::housing::HdWork *work = b->TheHousing()->Work();
+			const bool loaded = RunPackWindow(b->Window(), user, Busy(work), hooks ? hooks->pack : nullptr);
+#ifdef __ANDROID__
+			g_tapped = false;                                      // (the last tap was for the pages, not for a name to be typed)
+#endif
+			if (!loaded) return;
+			std::vector<std::unique_ptr<pb::MultiDirectory>> s;
+			if (pb::OpenNested(files.Root(), "screens", s) && !s.empty()) b->NewSharp(FindSharp(user), s.back().get());
+			if (work) work->Look();                                // (what the pack has need not be made any more)
+			b->TheHousing()->SetHd(true);                          // (whoever loads a pack wants to see it; the switch is kept as after a press on it)
+		});
 	}
 
 	// SND1: the sound. Whatever is missing of it (the device, the music's files), the game runs
@@ -542,6 +635,7 @@ int RunGame(int argc, char **argv, const AppHooks *hooks)
 				"--view NAME     original: the game's own 4:3 picture; wide: large buttons beside it. Kept for the next start\n"
 				"--labels NAME   on or off: the names under the large buttons of the wide view. Kept too\n"
 				"--hd NAME       on or off: the sharper pictures, when the file hdui is there. Kept too\n"
+				"--hdpack FILE   loads an HD pack (sharper pictures, a .zip), then starts\n"
 				"--test          add the test players \"Test Level 1\" to \"Test Level 7\"\n";
 		}
 		if (!a.error.empty()) {
@@ -560,7 +654,7 @@ int RunGame(int argc, char **argv, const AppHooks *hooks)
 	pb::SetTestLogs(false);   // the test programs' logs grow without end (docs/REVIEW_2026-12-23.md 2.3)
 	Folders dir;
 	pb::os::ClearRoots();
-	int rc = FindFolders(a, dir);
+	int rc = FindFolders(a, dir, hooks ? hooks->start : nullptr);
 	if (rc == kOk) rc = Play(a, dir, hooks);
 	pb::SetTestLogs(logs);
 	SDL_Quit();

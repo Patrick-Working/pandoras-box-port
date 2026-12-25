@@ -41,6 +41,7 @@ namespace pb {
 class Directory;
 namespace housing {
 class HdUi;
+class SharpView;
 class Housing;
 struct Cover;
 struct Arrow;
@@ -99,13 +100,19 @@ public:
 	// SHARP: the file hdui (HDU1), null: none
 	void OpenWide(pb::Directory *screens, bool labels, std::function<void(bool)> changed, std::shared_ptr<const pb::housing::HdUi> sharp = nullptr,
 		bool hd = true, std::function<void(bool)> hdChanged = nullptr);   // (HD: the sharper pictures are shown; HDCHANGED: the person switched them)
+	void NewSharp(std::shared_ptr<const pb::housing::HdUi> sharp, pb::Directory *screens);   // HDP1: the file has just been made, or has grown
+	void OfferPack(std::function<void()> pages);          // PACK1: the menu's row "Load HD Pack": PAGES has the window to itself until it returns
 	void WideTick();
 	pb::housing::Housing *TheHousing() const;             // null in ORIGINAL
 	SDL_Texture *SideTexture(bool left) const;            // (tests)
 	const std::vector<pb::housing::Cover> &CoveredNow() const;   // (tests)
 	const std::vector<pb::housing::Arrow> &ArrowsNow() const;     // (tests)
 	struct { int x = 0, y = 0, w = 0, h = 0; } WideSafe;  // (tests) the output's part without a cut-out, in pixels, in place of what the system says
+	pb::housing::SharpView *SharpMaker() const;           // (tests) whoever makes it, null: no file
 	const pb::housing::Picture *SharpNow() const;         // (tests) the sharper layer as it is drawn, null: none
+	struct FingersState { bool picture = false, housing = false, enlarged = false, two = false; };   // (TWO: two fingers enlarge the picture)
+	uint64_t Redraws() const { return m_redraws; }        // (tests)
+	FingersState FingersNow() const;                      // (tests) a finger the game's picture has, one on a large button; the enlarged part is shown
 	int WidePlant = 0;                                    // (tests) 1 .. : planted errors, sdl_wide.cpp
 	bool IsFullscreen() const;
 	void SetFullscreen(bool on);
@@ -113,7 +120,8 @@ public:
 	void AttachRenderer(SDL_Renderer *r, int outW, int outH, SDL_Window *window = nullptr);
 	// window size in the units of SDL's event coordinates and the output size in pixels (high-DPI)
 	void SetGeometry(int windowW, int windowH, int pixelW, int pixelH);
-	const pb::Viewport &CurrentViewport() const { return m_view; }
+	const pb::Viewport &CurrentViewport() const { return m_zoom > 1 ? m_zoomed : m_view; }   // where the frame's 800 x 600 pixels are drawn
+	double ZoomNow() const { return m_zoom; }              // (TCH3, WIDE) 1 .. 3: more than 1: only a part of it is seen, in the picture's own place
 	SDL_Window *Window() const { return m_window; }
 	SDL_Renderer *Renderer() const { return m_renderer; }
 	SDL_Texture *Texture() const { return m_texture; }   // (tests)
@@ -165,17 +173,23 @@ private:
 	void WideSharp();                                      // HDU1: the sharper layer, right over the game's picture
 	void WideShown(const SDL_Rect &r, const uint16_t *px, int stride);   // R of the frame's texture has got these pixels (STRIDE: from line to line)
 	bool WideSeeArrows(const pb::Surface &screen);
+	void WideMark();
 	void WideMenu();                                         // ALN1: the menu's box
 	uint16_t WidePixel(const pb::Surface &screen, int x, int y) const;   // the frame's, without the game's small drop-down
 	void WideHideMenu();
 	void WideArrows();                                       // ALN1: the tray arrows, large
 	void WideAim(int *x, int *y, bool press) const;          // a place near a tray arrow -> the arrow
 	void WideLetGo();
+	void LetFingerGo();
+	void Forget(int64_t finger);
 	pb::TouchConfig WideTouch() const;                    // the touch rules of the WIDE view (pb/touch.h)
 	void WideLoupe();
-	void WideReturn();                                    // the app is in front again
+	void WideZoom(double zoom, double x, double y, double outX, double outY);   // the frame's point X, Y comes to OUTX, OUTY
+	void WideClip(bool on);                               // draw only in the picture's place
+	void WideReturn();                                    // the app was away in the midst of a drag
 	void WidePark();
 	void WideDropTextures();
+	void WidePages();                                      // PACK1
 	std::unique_ptr<Wide> m_wide;
 	std::map<int, SDL_Cursor *> m_cursorCache;   // by resource id, for the present scale
 	double m_cursorCacheScale = 0;
@@ -193,8 +207,12 @@ private:
 	std::function<std::vector<pb::Rect>()> m_covers;
 	bool m_ownWindow = false;
 	int m_winW = 0, m_winH = 0, m_pixW = 0, m_pixH = 0;
-	pb::Viewport m_view;
+	pb::Viewport m_view, m_zoomed;
+	double m_zoom = 1;
 	pb::TouchMapper m_touch;
+	void ShowAgain();
+	int m_againLeft = 0;                                      // back in front: the picture is shown some more times
+	uint64_t m_againAt = 0, m_redraws = 0;
 	float m_wheelAcc = 0;
 	uint32_t m_wakeEvent = 0;
 	bool m_textOn = false;

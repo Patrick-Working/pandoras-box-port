@@ -25,6 +25,8 @@ for pkg in sorted({v for k, v in DLLS.items() if os.path.exists(os.path.join(to,
     src = os.path.join(LIC, pkg)
     if not os.path.isdir(src) or not os.listdir(src): sys.exit('make_release: no licence text for ' + pkg)
     shutil.copytree(src, os.path.join(to, 'licenses', pkg))
+shutil.copyfile(os.path.join(HERE, '..', 'app', 'LICENSE-start_font.txt'), os.path.join(to, 'licenses', 'LICENSE-start_font.txt'))   # ISO2: built into pb_game.exe
+for n in ('ogg', 'vorbis'): shutil.copyfile(os.path.join(HERE, '..', 'third_party_port', 'xiph', 'COPYING.' + n), os.path.join(to, 'licenses', 'COPYING.' + n))   # OGG1: built in
 t = open(os.path.join(HERE, 'README.txt'), encoding='utf-8').read().replace('@VERSION@', ver)
 open(os.path.join(to, 'README.txt'), 'w', encoding='utf-8', newline='\r\n').write(t)
 open(os.path.join(to, 'Start with test players.cmd'), 'w', newline='\r\n').write('@start "" "%~dp0pb_game.exe" --test\n')

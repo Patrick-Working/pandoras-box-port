@@ -3,7 +3,9 @@
 #include "pb/os_files.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <vorbis/vorbisfile.h>
 
 namespace pb {
 namespace audio {
@@ -56,6 +58,54 @@ void DecodeIma(const uint8_t *p, size_t n, int ch, size_t align, std::vector<int
 	}
 }
 
+// OGG1 (pb/wave_pack.h): a file the port has packed itself
+struct Bytes { const uint8_t *p; size_t n, at; };
+size_t OggRead(void *to, size_t size, size_t count, void *h)
+{
+	Bytes &b = *(Bytes *)h;
+	const size_t k = size ? std::min(count, (b.n - b.at) / size) : 0;
+	if (k) std::memcpy(to, b.p + b.at, k * size);
+	b.at += k * size;
+	return k;
+}
+int OggSeek(void *h, ogg_int64_t off, int from)
+{
+	Bytes &b = *(Bytes *)h;
+	const int64_t to = off + (from == SEEK_SET ? 0 : from == SEEK_CUR ? (int64_t)b.at : (int64_t)b.n);
+	if (to < 0 || to > (int64_t)b.n) return -1;
+	b.at = (size_t)to;
+	return 0;
+}
+long OggTell(void *h) { return (long)((Bytes *)h)->at; }
+
+const char *DecodeOgg(const uint8_t *data, size_t size, Wave &out)
+{
+	Bytes b{data, size, 0};
+	OggVorbis_File f;
+	if (ov_open_callbacks(&b, &f, nullptr, 0, ov_callbacks{OggRead, OggSeek, nullptr, OggTell})) return "a damaged packed file";
+	const vorbis_info *vi = ov_info(&f, -1);
+	const int64_t total = ov_pcm_total(&f, -1);
+	const char *bad = nullptr;
+	if (!vi || ov_streams(&f) != 1 || vi->channels < 1 || vi->channels > 2 || vi->rate < 1000 || vi->rate > 192000 || total < 1 || total > 1 << 28) bad = "a damaged packed file";
+	else {
+		out.channels = vi->channels;
+		out.rate = (int)vi->rate;
+		const size_t ch = (size_t)out.channels;
+		float **x;
+		int part;
+		for (long n; !bad && (n = ov_read_float(&f, &x, 4096, &part)) != 0;) {
+			if (n < 0 || (int64_t)(out.pcm.size() / ch) + n > total) { bad = "a damaged packed file"; break; }   // (a hole: no sound of the disc has one)
+			const size_t at = out.pcm.size();
+			out.pcm.resize(at + (size_t)n * ch);
+			for (size_t c = 0; c < ch; c++)
+				for (size_t i = 0; i < (size_t)n; i++) out.pcm[at + i * ch + c] = (int16_t)std::clamp<long>(std::lrint(x[c][i] * 32768.f), -32768, 32767);
+		}
+		if (!bad && (int64_t)(out.pcm.size() / ch) != total) bad = "a damaged packed file";
+	}
+	ov_clear(&f);
+	return bad;
+}
+
 } // namespace
 
 bool DecodeWave(const uint8_t *data, size_t size, Wave &out, std::string *why)
@@ -66,6 +116,11 @@ bool DecodeWave(const uint8_t *data, size_t size, Wave &out, std::string *why)
 		return false;
 	};
 	out = Wave();
+	if (size >= 4 && !std::memcmp(data, "OggS", 4)) {
+		if (const char *t = DecodeOgg(data, size, out)) return no(t);
+		out.frames = (uint32_t)(out.pcm.size() / (size_t)out.channels);
+		return true;
+	}
 	if (size < 12 || std::memcmp(data, "RIFF", 4) || std::memcmp(data + 8, "WAVE", 4)) return no("no RIFF WAVE file");
 	const uint8_t *fmt = nullptr, *pcm = nullptr;
 	size_t fmtLen = 0, pcmLen = 0;

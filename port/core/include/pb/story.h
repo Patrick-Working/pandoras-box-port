@@ -114,6 +114,7 @@ public:
 	bool Leave(int next) override;                                       // slot 10 0x421b10
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x422560 (partial)
 	bool Paint(const pbwin::PAINTSTRUCT &ps) override;                   // slot 12 0x422130
+	void Shown(ShownPictures &o) const override;
 	void AdvanceWalk();                                                  // 0x422830
 	void StartWalk(int from, int to);                                    // 0x4229a0 (equivalent row)
 	void BuildPathLine(int x0, int y0, int x1, int y1);                  // 0x422c20
@@ -171,6 +172,7 @@ public:
 	bool Leave(int next) override;                                       // slot 10 0x404e10
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x404fc0
 	bool Paint(const pbwin::PAINTSTRUCT &ps) override;                   // slot 12 0x4053e0
+	void Shown(ShownPictures &o) const override;
 	void Cmd599_ShowBonusPanel(int id);                                  // 0x4037a0
 	void Cmd518_PlaySound(int id);                                       // 0x4037c0
 	void Cmd519_StartCityPuzzle(int cmd);                                // 0x4037d0

@@ -34,6 +34,8 @@
 //  * the pointer is not sent away by Finish: ParkDue says that it should be, the caller does it when the game has read the lift (Overlap may hold a
 //    piece by then, which hangs on the pointer);
 //  * a touch the system takes away puts a carried piece down where it is.
+//  * (TCH3) `wait`: a click of the housing's own is still on its way to the game: the press comes after it, not into the midst of it;
+//  * (TCH3) Enter: a finger that landed elsewhere has come into the picture while nothing else is there: it looks and never presses (with `aim` it aims).
 #ifndef PB_TOUCH_H
 #define PB_TOUCH_H
 #include <cstdint>
@@ -51,6 +53,15 @@ struct TouchConfig {
 	bool wide = false;
 	std::function<int()> lift;    // (wide) how far above the finger what it carries now is to stand; 0: it carries nothing
 	std::function<bool()> aim;    // (wide) this press only points
+	std::function<bool()> scan;   // (wide) and the player sees where to, enlarged: the lift counts where the finger is then; otherwise a tap counts where it landed
+	std::function<bool()> wait;   // (wide) the press has to wait a moment
+	std::function<bool()> open;   // (wide) the game still waits what becomes of this press: it is let go where it was, whatever ends it
+	uint32_t hold = 0;            // (wide) the press is held back so long, or until the lift: a second finger may follow (two fingers enlarge the picture)
+	uint32_t settle = 0;          // (wide) a lift that is not a tap comes at least so long after the first move the game was told: it takes the pointer to
+	                              // itself (capture) between two messages, and without that never hears a lift beside the puzzle's window (Slices)
+	std::function<bool()> taken;  // (wide) the game has taken the pointer to itself
+	std::function<bool()> deaf;   // (wide) it would not hear a lift elsewhere: it is let go where the press was, whatever ends it
+	int topY = 0;                 // (wide) no lift above this line: the top of what is seen of the picture
 	int floorY = 582;             // (wide) no lift from here down: the top of the game's bottom rail
 	int ramp = 40;                // (wide) the way in which the piece rises to its full lift
 };
@@ -82,12 +93,26 @@ public:
 	uint32_t NextDeadline(uint64_t ms) const;
 	bool Active() const { return m_state != State::Idle; }
 	int64_t Finger() const { return m_finger; }              // (while Active)
-	bool Aiming() const { return m_state == State::Aim; }
+	bool Aiming() const { return m_state == State::Aim || m_state == State::Look || (m_state == State::Wait && m_cfg.aim && m_cfg.aim()); }   // no button is down
+	bool Looking() const { return m_state == State::Look; }
+	bool Unpressed() const { return Active() && (m_state == State::Wait || Aiming()); }   // the game has heard of no press yet
+	bool Waiting() const { return m_state == State::Wait; }
+	void Hurry(uint64_t ms);                                 // (wide) another finger lands: a lift that only settles comes now, where the game hears it
+	void Enter(int64_t finger, int x, int y, uint64_t ms);   // (wide)
+	bool Resting(uint64_t ms) const { return Active() && m_far <= m_cfg.slop && ms - m_downMs >= kRestMs; }   // it has not moved for so long
+	static constexpr uint32_t kRestMs = 500;
+	void Again() { m_late = m_state == State::Left; }        // (wide) the pointer was elsewhere for a moment: it goes back to the finger once nothing has to wait
+	int DownX() const { return m_downX; }
+	int DownY() const { return m_downY; }
 	bool ParkDue() const { return m_park && !Active(); }     // (wide)
 	void Parked() { m_park = false; }
 
 private:
-	enum class State { Idle, Pending, Left, Right, Aim };
+	enum class State { Idle, Pending, Left, Right, Aim, Look, Wait };
+	bool Waits(uint64_t ms) const { return (m_cfg.wait && m_cfg.wait()) || (m_hold && ms - m_downMs < m_cfg.hold); }
+	void Told(uint64_t ms) { if (!m_farMs) m_farMs = ms ? ms : 1; }
+	bool Settles(uint64_t ms) const { return m_farMs && ms - m_farMs < m_cfg.settle; }
+	void Press();                     // (wide) the finger counts from now on
 	void Finish();
 	void Follow(int x, int y);        // (wide) m_x, m_y = the game's pointer for a finger at X, Y
 	PointerSink *m_sink;
@@ -97,7 +122,12 @@ private:
 	int m_downX = 0, m_downY = 0, m_x = 0, m_y = 0;
 	uint64_t m_downMs = 0;
 	int m_far = 0;                    // (wide) the furthest the finger has been from its first point
+	bool m_hold = false;              // (wide) the press may still turn out to be one of two fingers
+	uint64_t m_farMs = 0;             // (wide) when the game was first told that the finger moved away; 0: not yet
 	bool m_park = false;
+	int m_fx = 0, m_fy = 0;           // (wide) the finger itself
+	bool m_late = false;              // (wide) its last move is still to be told
+	bool m_upDue = false;             // (wide) lifted while the press had to wait
 };
 
 } // namespace pb

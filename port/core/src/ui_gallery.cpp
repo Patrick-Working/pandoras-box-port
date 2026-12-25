@@ -381,6 +381,16 @@ public:
 		}
 		return StatusBarDraw();
 	}
+	void Shown(ShownPictures &o) const override   // PORT (HDG1)
+	{
+		if (!m_f99) return;
+		AddShown(o, m_surf88, 0, 0);
+		AddShown(o, m_title, 0x8e, 0x19);
+		AddShown(o, m_side, 10, 0x41);
+		AddShown(o, m_pic, 0x292, 0x2b);
+		for (unsigned id : m_vec0c)
+			if (const CScreenObject *p = FW().Obj(id)) p->Shown(o);
+	}
 	void RefreshButtons()   // 0x42f210: the twelve lesson buttons (keys 1 .. 12 of the puzzle table)
 	{
 		LevelTables &t = Levels();

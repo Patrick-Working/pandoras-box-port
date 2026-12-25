@@ -182,10 +182,14 @@ target_sources(pb_core PRIVATE core/src/interlock.cpp)
 # ---- LANE IL2 (PORT-IL2, M39) END
 
 # ---- APP1 (docs/PORT_APP.md): pb_game, the program a person plays: <build>/game/pb_game.exe with the DLLs it needs beside it (copy_dlls.cmake)
-add_library(pb_app STATIC app/game_app.cpp app/first_start.cpp)   # first_start, iso: ISO1 (docs/PORT_RELEASE.md)
+add_library(pb_app STATIC app/game_app.cpp app/first_start.cpp app/start_screen.cpp app/start_pages.cpp app/start_flow.cpp
+  app/image_fetch.cpp app/image_fetch_http.cpp app/android_calls.cpp app/hd_work.cpp app/hd_pack.cpp)   # first_start, iso: ISO1 (docs/PORT_RELEASE.md); start_: ISO2 (docs/PORT_ISO.md)
 target_sources(pb_core PRIVATE core/src/iso.cpp)
 target_include_directories(pb_app PUBLIC app)
 target_link_libraries(pb_app PUBLIC pb_sdl)
+if(WIN32)
+  target_link_libraries(pb_app PUBLIC winhttp)   # ISO2: a download the player asks for (image_fetch_http.cpp); a part of Windows
+endif()
 if(ANDROID)   # AND1: SDL's activity loads libmain.so and calls SDL_main in it
   add_library(pb_game SHARED app/main.cpp)
   set_target_properties(pb_game PROPERTIES OUTPUT_NAME main LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/game)
@@ -207,6 +211,16 @@ endif()
 
 # ---- SND1 (docs/PORT_SOUND.md): the sound: decoder, mixer, the media graph of music/Pandora.htm, the module behind pb/media.h (build.py --sound)
 target_sources(pb_core PRIVATE core/src/wave.cpp core/src/mixer.cpp core/src/music_graph.cpp core/src/sound_module.cpp)
+# ---- OGG1 (docs/PORT_AUDIO_SPACE.md): libogg 1.3.5 and libvorbis 1.3.7, unchanged (third_party_port/xiph, BSD licence): the sound files of the unpacked copy, packed
+file(GLOB PB_XIPH third_party_port/xiph/ogg/*.c third_party_port/xiph/vorbis/*.c)
+add_library(pb_vorbis STATIC ${PB_XIPH})
+target_include_directories(pb_vorbis PUBLIC third_party_port/xiph/include PRIVATE third_party_port/xiph/vorbis third_party_port/xiph/ogg)
+set_target_properties(pb_vorbis PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
+if(NOT MSVC)
+  target_compile_options(pb_vorbis PRIVATE -w -O2)
+endif()
+target_sources(pb_core PRIVATE core/src/wave_pack.cpp)
+target_link_libraries(pb_core PRIVATE pb_vorbis)
 
 # ---- WID1 (docs/PORT_WIDE.md): the housing of the WIDE view: its pictures, its layout and buttons, its contact with the game (build.py --wide)
 target_sources(pb_core PRIVATE core/src/hdui.cpp core/src/sharp_view.cpp core/src/housing_art.cpp core/src/housing.cpp core/src/housing_game.cpp)
@@ -247,3 +261,39 @@ else()
   message(STATUS "pb_video: no FFmpeg (video/build-ffmpeg.sh): the movies will be skipped")
 endif()
 
+# ---- HDP1 (docs/PORT_HDPHONE.md): "Process HD Textures Now": the game's pictures made four times larger on the player's own device. pb_hdmake: the work;
+# pb_hd: the same without a window, for tests. The models run in ncnn (PB_NCNN: a folder of its official prebuilt library, with include/ and lib/);
+# without it the library is built all the same and says so when it is asked.
+add_library(pb_jpeg_write STATIC ${PB_JPEG_DIR}/jcapimin.c ${PB_JPEG_DIR}/jcapistd.c ${PB_JPEG_DIR}/jccoefct.c ${PB_JPEG_DIR}/jccolor.c ${PB_JPEG_DIR}/jcdctmgr.c
+  ${PB_JPEG_DIR}/jchuff.c ${PB_JPEG_DIR}/jcinit.c ${PB_JPEG_DIR}/jcmainct.c ${PB_JPEG_DIR}/jcmarker.c ${PB_JPEG_DIR}/jcmaster.c ${PB_JPEG_DIR}/jcparam.c
+  ${PB_JPEG_DIR}/jcphuff.c ${PB_JPEG_DIR}/jcprepct.c ${PB_JPEG_DIR}/jcsample.c ${PB_JPEG_DIR}/jfdctflt.c)
+set_target_properties(pb_jpeg_write PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
+target_link_libraries(pb_jpeg_write PUBLIC pb_jpeg)
+add_library(pb_hdmake STATIC hd/hd_image.cpp hd/hd_list.cpp hd/hd_shape.cpp hd/hd_words.cpp hd/hd_jpeg.cpp hd/hd_ncnn.cpp hd/hd_ncnn_hash.cpp hd/hd_maker.cpp)
+target_include_directories(pb_hdmake PUBLIC hd)
+target_link_libraries(pb_hdmake PUBLIC pb_core PRIVATE pb_jpeg_write pb_jpeg Freetype::Freetype)
+set(PB_NCNN "$ENV{PB_NCNN}" CACHE PATH "ncnn's prebuilt library for this system (include, lib); empty: without the models")
+if(PB_NCNN AND EXISTS ${PB_NCNN}/include/ncnn/c_api.h)
+  message(STATUS "pb_hdmake: ncnn from ${PB_NCNN}")
+  target_compile_definitions(pb_hdmake PRIVATE PB_HD_NCNN)
+  target_include_directories(pb_hdmake PRIVATE ${PB_NCNN}/include)
+  find_package(ncnn REQUIRED CONFIG PATHS ${PB_NCNN}/lib/cmake/ncnn NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  set_target_properties(ncnn PROPERTIES INTERFACE_COMPILE_OPTIONS "")   # (they would switch exceptions off in this library too)
+  target_link_libraries(pb_hdmake PRIVATE ncnn)
+endif()
+if(NOT MSVC)   # (these numbers need not be the exe's: quicker code is allowed)
+  target_compile_options(pb_hdmake PRIVATE -Wall -Wextra -O3)
+  target_compile_options(pb_jpeg_write PRIVATE -w)
+endif()
+add_executable(pb_hd hd/hd_main.cpp hd/hd_tool.cpp)
+target_link_libraries(pb_hd PRIVATE pb_hdmake)
+if(NOT MSVC)
+  target_compile_options(pb_hd PRIVATE -Wall -Wextra)
+endif()
+if(ANDROID)   # its own library for its own process (HdService.java): the game's process never loads it
+  set_target_properties(pb_core pb_jpeg pb_jpeg_write pb_hdmake PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  add_library(pb_hdservice SHARED hd/hd_android.cpp)
+  set_target_properties(pb_hdservice PROPERTIES OUTPUT_NAME pb_hd LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/game)
+  target_link_libraries(pb_hdservice PRIVATE pb_hdmake android log)
+  target_link_options(pb_hdservice PRIVATE -Wl,--exclude-libs,ALL)
+endif()

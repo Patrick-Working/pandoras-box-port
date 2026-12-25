@@ -209,20 +209,71 @@ void Click(std::vector<Step> &v, CButton *b)
 } // namespace
 
 bool MoviePlaying() { return GetVideoSink() && GetVideoSink()->Playing(); }
+int g_turnPlant = 0;
+int TurnStack()
+{
+	static struct Seen { const void *who = nullptr; std::vector<int> look; int last = -1; } seen;
+	over::OverlapObject *o = PG().puzzle ? over::Live() : nullptr;
+	over::Globals &g = over::G();
+	if (!o || PG().puzzle.get() != o || !g.state || !g.stacks) { seen = Seen(); return -1; }
+	// a stack that looks different now was used: a piece taken, put or snapped back, cycled, turned. Several at once: a new start
+	const int n = std::min(g.state->nStacks, (int32_t)g.stacks->m_kids.size());
+	std::vector<int> look;
+	for (int i = 0; i < n; i++) {
+		over::IDeque *q = g.state->GetStack(i);
+		const int count = q ? (int)q->Count() : 0, top = count ? q->Top() : -1;
+		over::Piece *p = count ? g.state->GetPiece(top) : nullptr;
+		look.insert(look.end(), {count, top, p ? p->rot : 0});
+	}
+	if (seen.who != o || seen.look.size() != look.size()) seen = Seen{o, look, -1};
+	else if (seen.look != look) {
+		int k = -1, changed = 0;
+		for (int i = 0; i < n; i++)
+			if (!std::equal(look.begin() + 3 * i, look.begin() + 3 * i + 3, seen.look.begin() + 3 * i)) { k = i; changed++; }
+		seen.last = changed == 1 ? k : -1;
+		seen.look = look;
+	}
+	if (!PuzzleTakesInput() || !o->m_started || o->m_paused || o->m_autoSolving || g.endHandled || g.autoKey >= 0 || g.state->HeldPiece()) return -1;
+	const int from = g_turnPlant == 1 ? 0 : std::max(0, seen.last);
+	for (int i = 0; i < n; i++)
+		if (look[(size_t)((from + i) % n) * 3]) return (from + i) % n;
+	return -1;
+}
+bool TurnMark(int &left, int &top, int &width, int &height)
+{
+	const int n = TurnStack();
+	if (n < 0) return false;
+	over::Globals &g = over::G();
+	RECT r = g.stacks->m_kids[(size_t)n]->m_rc;
+	g.stacks->ToScreenRect(&r);
+	POINT a{r.left, r.top}, b{r.right, r.bottom};
+	over::PuzzleToScreen(&a);
+	over::PuzzleToScreen(&b);
+	left = (int)a.x;
+	top = (int)a.y;
+	width = (int)(b.x - a.x);
+	height = (int)(b.y - a.y);
+	return true;
+}
+bool LiftDeaf() { const LambChopsObject *s = LiveLambChops(); return s && GetCapture() != s->m_hwndPuzzle; }
+bool PressOpen() { return Strips() && Strips()->m_pendingSingle; }
 bool PieceInHand() { return OverlapHolds(); }
+bool Listens() { return FW().modal.empty() && (!PG().puzzle || PG().pause == 0); }
 
-int DragLift()
+const void *ZoomHere() { return PG().puzzle && FW().modal.empty() && dynamic_cast<CPuzzleScreen *>(FW().Current()) && !MoviePlaying() ? PG().puzzle.get() : nullptr; }
+
+int DragLift(double zoom)
 {
 	constexpr int kFinger = 64;                                // frame pixels: about 7 mm on a phone (a guess: no finger has tried it)
 	if (!PuzzleTakesInput()) return 0;
-	if (OverlapHolds()) return kFinger - 16 + over::G().state->cell * over::G().state->held.h / 2;   // (its middle hangs on the pointer, not the point that was taken)
+	if (OverlapHolds()) return (int)((kFinger - 16) / zoom) + over::G().state->cell * over::G().state->held.h / 2;   // (its middle hangs on the pointer, not the point that was taken)
 	bool drags = false;
 	if (ol::OuterLayerObject *o = OuterLayer()) drags = o->m_sel >= 0 && GetCapture() == o->m_hwndPuzzle;
 	else if (js::JesseStripsObject *j = Strips()) drags = j->m_dragging;
 	else if (lb::LensBenderObject *l = lb::Live()) drags = l->m_drag.dragging;
 	else if (il::InterlockObject *i = il::Live()) drags = i->m_dragging;
 	else if (LambChopsObject *s = LiveLambChops()) drags = s->GetBoard() && s->GetBoard()->selected && s->GetBoard()->downOnBoard;
-	return drags ? kFinger : 0;
+	return drags ? (int)(kFinger / zoom) : 0;
 }
 
 bool AimsFirst() { return FindFill() != nullptr; }
@@ -451,14 +502,24 @@ bool BoxOver(int x, int y)
 	return false;
 }
 
-void ButtonPlaces(std::vector<Rect> &out)
+void PicturesShown(ShownPictures &out)
 {
 	out.clear();
 	CScreen *n = FW().Current();
 	if (!FW().mainWnd || !n) return;
-	for (unsigned id : n->m_vec0c)
-		if (CButton *b = dynamic_cast<CButton *>(FW().Obj(id)))
-			if (const RECT *r = b->GetRect()) out.push_back(Rect{r->left, r->top, r->right, r->bottom});
+	n->Shown(out);
+	for (CScrDialog *d : FW().modal) {
+		RECT r;
+		if (!d || d->m_screenId == -1 || !d->m_hWnd || !GetWindowRect(d->m_hWnd, &r)) continue;
+		const size_t from = out.size();
+		d->Shown(out);
+		for (size_t i = from; i < out.size(); i++) {            // from the box's own pixels to the frame's, and nothing beside the box
+			ShownPicture &p = out[i];
+			p.x += r.left;
+			p.y += r.top;
+			p.clip = RECT{std::max(p.clip.left + r.left, r.left), std::max(p.clip.top + r.top, r.top), std::min(p.clip.right + r.left, r.right), std::min(p.clip.bottom + r.top, r.bottom)};
+		}
+	}
 }
 
 bool LoadFacesOf(Art &a, const Item &i)
@@ -579,6 +640,7 @@ void ReadGame(State &s, bool magnifierOn)
 	}
 	if (CanRemove()) add(s.play, Cmd::Remove, Sign::Remove, "Remove Player", 0, 0, true, false, "Remove the player whose name is chosen. The game asks first.");
 	if (!puzzle || !PG().puzzle) return;
+	add(s.nav, Cmd::Magnifier, Sign::Zoom, "Magnifier", 0, 0, true, magnifierOn, "Show the part under your finger enlarged.");   // in every puzzle (the owner, 2026-12-24)
 	auto play = [&](Cmd c, Sign g, const char *label, int face, int id, bool usable, bool lit = false, const char *hint = "") { return add(s.play, c, g, label, face, id, usable, lit, hint); };
 	auto turned = [&](const char *hint, int face, bool usable) {   // the turn the other way: the game's own picture with its sign mirrored
 		if (!s.play.empty() && s.play.back().cmd == Cmd::Rotate)
@@ -586,8 +648,9 @@ void ReadGame(State &s, bool magnifierOn)
 	};
 	// the order in each type is that of the game's strip from the top down
 	if (over::Live() && PG().puzzle.get() == over::Live()) {
-		play(Cmd::Rotate, Sign::Cw, "Rotate", 0x1519, -1, OverlapHolds());
-		turned("Turn the piece the other way.", 0x1519, OverlapHolds());
+		const bool turns = OverlapHolds() || TurnStack() >= 0;   // (TCH3: also what lies on top of the stack used last, as the original's right button on it)
+		play(Cmd::Rotate, Sign::Cw, "Rotate", 0x1519, -1, turns);
+		turned("Turn the piece the other way.", 0x1519, turns);
 	} else if (ol::Live() && PG().puzzle.get() == ol::Live()) {
 		if (ol::Live()->m_cfg.enableRotation) {
 			play(Cmd::Rotate, Sign::Cw, "Rotate", 0x1a0a, -1, OuterLayerTurns());
@@ -599,7 +662,6 @@ void ReadGame(State &s, bool magnifierOn)
 		play(Cmd::Rotate, Sign::Cw, "Rotate", 0x231f, -1, StripsTurn());
 		turned("Turn the strip the other way.", 0x231f, StripsTurn());
 		play(Cmd::Grid, Sign::Grid, "Grid", 0xc82, 0, Strips() != nullptr, js::Live()->m_gridOverlay != 0, "Show or hide the lines of the grid.");
-		add(s.nav, Cmd::Magnifier, Sign::Zoom, "Magnifier", 0, 0, true, magnifierOn, "Show the part under your finger enlarged.");
 	} else if (PG().typeIndex == 8) {
 		play(Cmd::Animate, Sign::Normal, "Animate", 0x2777, -1, Takes(0x2777), Any(0x2777) && Any(0x2777)->f2da);
 		play(Cmd::Flip, Sign::FlipV, "Flip", 0x2774, -1, SlicesTurn());
@@ -618,7 +680,6 @@ void ReadGame(State &s, bool magnifierOn)
 		play(Cmd::Green, Sign::Green, "Green", 0x3332, -1, on, t == 4);
 		play(Cmd::Eraser, Sign::Eraser, "Erase", 0x3333, -1, on, t == 0);
 		play(Cmd::ClearAll, Sign::Remove, "Clear All", 0x3334, -1, on && Button(0x3334));
-		add(s.nav, Cmd::Magnifier, Sign::Zoom, "Magnifier", 0, 0, true, magnifierOn, "Show the part under your finger enlarged.");
 	} else if (PG().typeIndex == 0) {
 		auto speed = [&](Cmd c, Sign g, const char *label, int id) { play(c, g, label, id, -1, Takes((unsigned)id), Any((unsigned)id) && Any((unsigned)id)->f2da); };
 		speed(Cmd::Slow, Sign::Slow, "Slow", 0xa28);
@@ -693,6 +754,12 @@ std::vector<Step> StepsOf(Cmd c)
 				over::PuzzleToScreen(&q);
 				v.push_back(Step{Step::Move, q.x, q.y, 0});
 			}
+			Key(v, on ? VK_NEXT : VK_PRIOR);
+		} else if (const int n = TurnStack(); n >= 0) {        // the pointer on the stack, then the keys that turn its top piece (0x4e2c90: a right press there)
+			POINT q = over::G().stacks->GetStackCentre(n);
+			over::PuzzleToScreen(&q);
+			POINT p{0, 0};
+			if (!GetCursorPos(&p) || p.x != q.x || p.y != q.y) v.push_back(Step{Step::Move, q.x, q.y, 0});
 			Key(v, on ? VK_NEXT : VK_PRIOR);
 		} else if (OuterLayerTurns()) Key(v, on ? VK_NEXT : VK_PRIOR);
 		else if (StripsTurn() || SlicesTurn() || InterlockTurns()) Key(v, on ? VK_PRIOR : VK_NEXT);

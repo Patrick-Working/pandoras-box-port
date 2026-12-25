@@ -3,8 +3,20 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="disc" />
+        <exclude domain="file" path="download" />
+        <exclude domain="file" path="hdpics" />
+        <exclude domain="file" path="hdparts" />
+        <exclude domain="file" path="hdui" />
+        <exclude domain="file" path="hdwork" />
+        <exclude domain="external" path="." />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="disc" />
+        <exclude domain="file" path="download" />
+        <exclude domain="file" path="hdpics" />
+        <exclude domain="file" path="hdparts" />
+        <exclude domain="file" path="hdui" />
+        <exclude domain="file" path="hdwork" />
+        <exclude domain="external" path="." />
     </device-transfer>
 </data-extraction-rules>

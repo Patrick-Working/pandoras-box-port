@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- up to Android 11: the players are backed up, the game's files copied from the disc never -->
+<!-- up to Android 11: the players are backed up, the game's files copied from the disc never, a downloaded image (ISO2) neither -->
 <full-backup-content>
     <exclude domain="file" path="disc" />
+    <exclude domain="file" path="download" />
+    <exclude domain="file" path="hdpics" />
+    <exclude domain="file" path="hdparts" />
+    <exclude domain="file" path="hdui" />
+    <exclude domain="file" path="hdwork" />
+    <exclude domain="external" path="." />
 </full-backup-content>

@@ -267,7 +267,7 @@ uint32_t Surface::RawPixel(uint32_t x, int y) const   // the inline pixel read o
 	return 0;
 }
 
-ColorRef Surface::GetPixel(uint32_t x, int y)   // 0x47f7f0
+ColorRef Surface::GetPixel(uint32_t x, int y) const   // 0x47f7f0
 {
 	uint32_t v = RawPixel(x, y);
 	switch (Depth()) {

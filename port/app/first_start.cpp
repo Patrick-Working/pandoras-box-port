@@ -1,9 +1,10 @@
 // first_start.cpp -- ISO1 (first_start.h, docs/PORT_RELEASE.md)
 #include "first_start.h"
+#include "android_calls.h"
 #include "pb/iso.h"
-#include "pb/sdl_backend.h"
 
 #include <SDL3/SDL.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <fstream>
@@ -51,11 +52,32 @@ int GameDepth(const pb::IsoImage &iso, std::vector<std::string> &folder)
 
 const char *const kNotGame = "there is no Pandora's Box disc in it";
 
+bool IsDocument(const fs::path &p) { return p.u8string().compare(0, 10, "content://") == 0; }
+
+// ISO2: which file it is that is read now
+void StampOf(const fs::path &image, Receipt &r)
+{
+	std::error_code ec;
+	r.image = image;
+	if (IsDocument(image)) {
+		SDL_IOStream *s = SDL_IOFromFile(image.u8string().c_str(), "rb");
+		r.bytes = s ? (uint64_t)std::max<Sint64>(0, SDL_GetIOSize(s)) : 0;
+		if (s) SDL_CloseIO(s);
+		return;
+	}
+	const fs::path whole = fs::absolute(image, ec);
+	if (!ec) r.image = whole;
+	r.bytes = fs::file_size(image, ec);
+	if (ec) r.bytes = 0;
+	const auto t = fs::last_write_time(image, ec);
+	r.time = ec ? 0 : (int64_t)t.time_since_epoch().count();
+}
+
 // AND1: the image by its path, or by the address Android's file picker gives (content://...), read through the descriptor behind it
 bool OpenImage(pb::IsoImage &iso, const fs::path &image, std::string *why)
 {
 	const std::string name = image.u8string();
-	if (name.compare(0, 10, "content://")) return iso.Open(image, why);
+	if (!IsDocument(image)) return iso.Open(image, why);
 	SDL_IOStream *s = SDL_IOFromFile(name.c_str(), "rb");
 	std::shared_ptr<SDL_IOStream> in(s, [](SDL_IOStream *p) { if (p) SDL_CloseIO(p); });
 	const Sint64 bytes = s ? SDL_GetIOSize(s) : -1;
@@ -77,6 +99,13 @@ bool OpenImage(pb::IsoImage &iso, const fs::path &image, std::string *why)
 
 } // namespace
 
+Receipt ReceiptOf(const fs::path &file)
+{
+	Receipt r;
+	StampOf(file, r);
+	return r;
+}
+
 bool ImageHoldsGame(const fs::path &image, std::string *why)
 {
 	pb::IsoImage iso;
@@ -87,10 +116,15 @@ bool ImageHoldsGame(const fs::path &image, std::string *why)
 	return false;
 }
 
-Copy CopyFromImage(const fs::path &image, const fs::path &target, const std::function<bool(uint64_t, uint64_t)> &progress, std::string *why)
+Copy CopyFromImage(const fs::path &image, const fs::path &target, const std::function<bool(uint64_t, uint64_t)> &progress, std::string *why, const CopyHooks *hooks)
 {
 	std::string own;
 	std::string &reason = why ? *why : own;
+	static const CopyHooks none;
+	const CopyHooks &h = hooks ? *hooks : none;
+	Receipt receipt;
+	if (h.receipt) *h.receipt = Receipt();
+	StampOf(image, receipt);
 	pb::IsoImage iso;
 	if (!OpenImage(iso, image, &reason)) return Copy::Damaged;
 	std::vector<std::string> folder;
@@ -135,9 +169,11 @@ Copy CopyFromImage(const fs::path &image, const fs::path &target, const std::fun
 		return result;
 	};
 	if (!folderFor(target / "DATA")) return undo(Copy::CannotWrite, "the folder cannot be made");
-	const fs::space_info room = fs::space(target, ec);
+	fs::space_info room = fs::space(target, ec);
+	if (h.room != ~0ull) { room.available = h.room; ec.clear(); }
 	if (!ec && room.available < total + (16u << 20)) return undo(Copy::NoRoom, "the drive needs " + std::to_string((total >> 20) + 16) + " MB of free space");
 
+	std::vector<uint32_t> sums;              // (of what the image gave, in the order of `made`)
 	for (const pb::IsoImage::File *f : list) {
 		const bool beside = depth && f->path.size() == 1;   // (the licence text: beside DATA, as on the disc)
 		fs::path to = beside ? target : target / "DATA";
@@ -148,8 +184,10 @@ Copy CopyFromImage(const fs::path &image, const fs::path &target, const std::fun
 		made.push_back(as);
 		std::ofstream out(as, std::ios::binary | std::ios::trunc);
 		bool stopped = false, bad = !out;
+		uLong sum = crc32(0, nullptr, 0);
 		const bool whole = !bad && iso.Read(*f, [&](const uint8_t *p, size_t n) {
-			if (!out.write((const char *)p, (std::streamsize)n)) { bad = true; return false; }
+			sum = crc32(sum, p, (uInt)n);
+			if (done + n > h.failAt || !out.write((const char *)p, (std::streamsize)n)) { bad = true; return false; }
 			done += n;
 			if (progress && !progress(done, total)) { stopped = true; return false; }
 			return true;
@@ -158,59 +196,115 @@ Copy CopyFromImage(const fs::path &image, const fs::path &target, const std::fun
 		if (stopped) return undo(Copy::Stopped, "stopped");
 		if (bad || (whole && !out)) return undo(Copy::CannotWrite, "a file cannot be written: " + f->path.back());
 		if (!whole) return undo(Copy::Damaged, "the image cannot be read at " + f->path.back());
-		if (f == last) {
-			fs::rename(as, to, ec);
-			if (ec) return undo(Copy::CannotWrite, "a file cannot be written: " + f->path.back());
-		}
+		sums.push_back((uint32_t)sum);
 	}
+	if (h.written) h.written();
+	// ISO2: everything once more from the drive, against what the image gave
+	std::vector<char> piece(1 << 20);
+	uint64_t again = 0;
+	for (size_t i = 0; i < list.size(); i++) {
+		std::ifstream in(made[i], std::ios::binary);
+		uLong sum = crc32(0, nullptr, 0);
+		uint64_t n = 0;
+		while (in) {
+			in.read(piece.data(), (std::streamsize)piece.size());
+			const std::streamsize k = in.gcount();
+			if (k <= 0) break;
+			sum = crc32(sum, (const Bytef *)piece.data(), (uInt)k);
+			n += (uint64_t)k;
+			again += (uint64_t)k;
+			if (h.compared && !h.compared(std::min(again, total), total)) {
+				in.close();
+				return undo(Copy::Stopped, "stopped");
+			}
+		}
+		in.close();
+		if (h.plant != 1 && (n != list[i]->size || (uint32_t)sum != sums[i])) return undo(Copy::CannotWrite, "a file was not kept as it was written: " + list[i]->path.back());
+	}
+	if (h.check && !h.check(target / "DATA", &reason)) return undo(Copy::NotTheGame, std::string(reason));
+	const fs::path as = made.back();
+	fs::path to = as;
+	to.replace_extension();                                      // (PANDORA.EXE.new)
+	fs::rename(as, to, ec);
+	if (ec) return undo(Copy::CannotWrite, "a file cannot be written: " + last->path.back());
+	receipt.whole = true;
+	if (h.receipt) *h.receipt = receipt;
 	return Copy::Done;
 }
 
-Copy CopyWithWindow(const fs::path &image, const fs::path &target, std::string *why)
+bool LooksLikeTheGame(const fs::path &data, std::string *why)
 {
-	if (!pbsdl::CanShowWindows()) return CopyFromImage(image, target, nullptr, why);
-	const int w = 520, h = 120;
-	SDL_Window *window = nullptr;
-	SDL_Renderer *r = nullptr;
-	SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#ifdef __ANDROID__   // AND1: coming back from the file picker the activity's surface may take a moment
-	flags |= SDL_WINDOW_FULLSCREEN;
-	for (int i = 0; i < 100 && !(window = SDL_CreateWindow("Pandora's Box", w, h, flags)); i++) {
-		SDL_PumpEvents();
-		SDL_Delay(50);
-	}
-	if (window && !(r = SDL_CreateRenderer(window, nullptr))) SDL_DestroyWindow(window);
-	if (!r) return CopyFromImage(image, target, nullptr, why);
-#else
-	if (!SDL_CreateWindowAndRenderer("Pandora's Box", w, h, flags, &window, &r)) return CopyFromImage(image, target, nullptr, why);
-#endif
-	SDL_SetRenderLogicalPresentation(r, w, h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-	uint64_t shown = 0;
-	const Copy c = CopyFromImage(image, target, [&](uint64_t done, uint64_t total) {
-		SDL_Event e;
-		while (SDL_PollEvent(&e))
-			if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED || (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_AC_BACK)) return false;
-		const uint64_t now = SDL_GetTicks();
-		if (shown && now - shown < 40 && done < total) return true;
-		shown = now ? now : 1;
-		const float part = total ? (float)((double)done / (double)total) : 1;
-		SDL_SetRenderDrawColor(r, 40, 18, 10, 255);
-		SDL_RenderClear(r);
-		SDL_SetRenderDrawColor(r, 240, 190, 120, 255);
-		SDL_RenderDebugText(r, 24, 28, "Copying the game's files from your disc image.");
-		SDL_RenderDebugText(r, 24, 44, "This is done only once.");
-		const SDL_FRect frame{24, 72, w - 48, 20}, bar{27, 75, (w - 54) * part, 14};
-		SDL_RenderRect(r, &frame);
-		SDL_SetRenderDrawColor(r, 214, 120, 40, 255);
-		SDL_RenderFillRect(r, &bar);
-		SDL_RenderPresent(r);
+	// an archive's table (pb/rof.h): count, length of the names, entries of 20 bytes, names; everything inside the file
+	auto archive = [&](const char *name) {
+		std::error_code ec;
+		const uint64_t bytes = fs::file_size(data / name, ec);
+		std::ifstream in(data / name, std::ios::binary);
+		auto number = [](const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; };
+		uint8_t head[8];
+		if (ec || !in.read((char *)head, 8)) return false;
+		const uint32_t count = number(head), names = number(head + 4);
+		if (!count || count > 4096 || !names || names > (1u << 20) || 8ull + count * 20ull + names > bytes) return false;
+		std::vector<uint8_t> table(count * 20u + names);
+		if (!in.read((char *)table.data(), (std::streamsize)table.size()) || table.back()) return false;
+		for (uint32_t i = 0; i < count; i++) {
+			const uint8_t *p = &table[i * 20u];
+			if ((uint64_t)number(p) + number(p + 4) > bytes || number(p + 16) >= names) return false;
+		}
 		return true;
-	}, why);
-	SDL_DestroyRenderer(r);
-	SDL_DestroyWindow(window);
-	SDL_PumpEvents();
-	SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);   // (closing the only window asks the program to quit: not the game that starts now)
-	return c;
+	};
+	std::ifstream program(data / "PANDORA.EUL", std::ios::binary);
+	char mz[2] = {0, 0};
+	program.read(mz, 2);
+	if (archive("PANDORA.ROF") && archive("SCREENS.ROF") && mz[0] == 'M' && mz[1] == 'Z') return true;
+	if (why) *why = "the files in it have the right names, but they are not the game's";
+	return false;
+}
+
+bool CanDelete(const Receipt &r)
+{
+	if (!r.whole || r.image.empty()) return false;
+	if (IsDocument(r.image)) {
+#ifdef __ANDROID__
+		return android::CanDelete(r.image.u8string());
+#else
+		return false;
+#endif
+	}
+	std::error_code ec;
+	const fs::file_status s = fs::symlink_status(r.image, ec);
+	return !ec && fs::is_regular_file(s) && (s.permissions() & fs::perms::owner_write) != fs::perms::none;
+}
+
+bool DeleteImage(const Receipt &r, std::string *why)
+{
+	std::string own;
+	std::string &reason = why ? *why : own;
+	if (!CanDelete(r)) { reason = "this program may not delete it"; return false; }
+#ifdef __ANDROID__
+	if (IsDocument(r.image)) {
+		if (android::Delete(r.image.u8string())) return true;
+		reason = "Android did not allow it";
+		return false;
+	}
+#endif
+	Receipt now;
+	StampOf(r.image, now);
+	if (!r.blind && (now.bytes != r.bytes || now.time != r.time)) { reason = "the file has been changed in the meantime"; return false; }
+	std::error_code ec;
+	if (fs::remove(r.image, ec) && !ec) return true;
+	reason = "the system did not allow it";
+	return false;
+}
+
+std::string ImageName(const fs::path &image)
+{
+#ifdef __ANDROID__
+	if (IsDocument(image)) {
+		const std::string n = android::Name(image.u8string());
+		return n.empty() ? "The Chosen File" : n;
+	}
+#endif
+	return image.filename().u8string();
 }
 
 std::vector<fs::path> ImagesIn(const fs::path &folder)
@@ -224,47 +318,6 @@ std::vector<fs::path> ImagesIn(const fs::path &folder)
 	}
 	std::sort(v.begin(), v.end());
 	return v;
-}
-
-fs::path AskForImage(const std::string &text)
-{
-	if (!pbsdl::CanShowWindows()) return {};
-	const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Choose ISO..."}, {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Quit"}};
-	SDL_MessageBoxData box{};
-	box.flags = SDL_MESSAGEBOX_INFORMATION;
-	box.title = "Pandora's Box";
-	box.message = text.c_str();
-	box.numbuttons = 2;
-	box.buttons = buttons;
-	int pressed = 0;
-	if (!SDL_ShowMessageBox(&box, &pressed) || pressed != 1) return {};
-	struct Answer { SDL_Mutex *lock; bool there; std::string file; } answer{SDL_CreateMutex(), false, ""};
-#ifdef __ANDROID__   // AND1: the picker knows kinds of files, not endings: a filter would grey out images it has no kind for
-	const SDL_DialogFileFilter *filter = nullptr;
-	const int filters = 0;
-#else
-	const SDL_DialogFileFilter filter[] = {{"Disc images", "iso;bin;img"}, {"All files", "*"}};
-	const int filters = 2;
-#endif
-	SDL_ShowOpenFileDialog([](void *to, const char *const *files, int) {   // (from another thread, perhaps)
-		Answer &a = *(Answer *)to;
-		SDL_LockMutex(a.lock);
-		if (files && files[0]) a.file = files[0];
-		a.there = true;
-		SDL_UnlockMutex(a.lock);
-	}, &answer, nullptr, filter, filters, nullptr, false);
-	for (bool there = false; !there;) {
-		SDL_PumpEvents();
-		SDL_Delay(15);
-		SDL_LockMutex(answer.lock);
-		there = answer.there;
-		SDL_UnlockMutex(answer.lock);
-	}
-	SDL_DestroyMutex(answer.lock);
-#ifdef __ANDROID__   // AND1: Back in the picker asks again; only "Quit" ends the program
-	if (answer.file.empty()) return AskForImage(text);
-#endif
-	return fs::u8path(answer.file);
 }
 
 } // namespace pbapp

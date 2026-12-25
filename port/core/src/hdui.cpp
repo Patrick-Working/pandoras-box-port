@@ -1,14 +1,19 @@
-// hdui.cpp -- HDU1 (pb/hdui.h), version 1.
+// hdui.cpp -- HDU1, HDG1 (pb/hdui.h), version 2.
 // The file: "PBHDUI\r\n", version, number of pictures, length of the rest, CRC-32 of the rest (little-endian, 4 bytes each); then for each picture seven
 // numbers: width, height, scale, 1 = cut out, and the lengths of its three parts; then the parts one after the other: the old pixels (zlib, X1R5G5B5),
 // the large picture (JPEG), its outline (zlib, a byte a pixel; none: all of it is solid).
+// A file of the folder: "PBHDPIC\n", then nine numbers: version, width, height, scale, CRC-32 and Adler-32 of the old pixels (as above, not packed), the
+// lengths of the two parts, the CRC-32 of the parts; then the parts: the large picture, its outline. The old pixels are not in it: the game has them.
 #include "pb/hdui.h"
 #include "pb/image_codecs.h"
 
 #include <zlib.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
 namespace pb {
 namespace housing {
@@ -24,7 +29,7 @@ bool Unpack(const uint8_t *p, size_t n, std::vector<uint8_t> &out, size_t want)
 }
 } // namespace
 
-std::shared_ptr<const HdUi> HdUi::Open(std::vector<uint8_t> file, std::string &why)
+std::shared_ptr<HdUi> HdUi::Open(std::vector<uint8_t> file, std::string &why)
 {
 	constexpr size_t kHead = 24, kRow = 28;
 	const uint8_t *p = file.data();
@@ -95,28 +100,83 @@ int HdUi::Find(int w, int h, const uint16_t *px, bool cut, bool exact) const
 	return best;
 }
 
-bool HdUi::Get(int i, Picture &out) const
+namespace {
+bool Unjpeg(const uint8_t *jpeg, size_t n, const uint8_t *mask, size_t maskSize, int W, int H, HdUi::Big &out)
 {
-	out = Picture();
-	if (i < 0 || (size_t)i >= m_all.size()) return false;
-	const Entry &e = m_all[(size_t)i];
-	const int W = e.w * e.scale, H = e.h * e.scale;
 	DibImage d;
 	JpegInfo info;
-	std::vector<uint8_t> mask;
-	if (!JpegLoad(m_file.data() + e.jpeg, e.jpegSize, d, info) || d.width != W || std::abs(d.height) != H || d.bpp != 24) return false;
-	if (e.maskSize && !Unpack(m_file.data() + e.mask, e.maskSize, mask, (size_t)W * (size_t)H)) return false;
+	out = HdUi::Big();
+	if (!JpegLoad(jpeg, n, d, info) || d.width != W || std::abs(d.height) != H || d.bpp != 24) return false;
 	const size_t row = ((size_t)W * 3 + 3) & ~(size_t)3;
 	if (d.bits.size() < row * (size_t)H) return false;
-	out.Create(W, H, 255);
-	if (out.Empty()) return false;
-	for (int y = 0; y < H; y++) {
-		const uint8_t *s = d.bits.data() + row * (size_t)(d.height > 0 ? H - 1 - y : y);
-		uint8_t *q = out.At(0, y);
-		for (int x = 0; x < W; x++, s += 3, q += 4) { q[0] = s[2]; q[1] = s[1]; q[2] = s[0]; }
-	}
-	for (size_t k = 0; k < mask.size(); k++) out.px[k * 4 + 3] = mask[k];
+	if (maskSize && !Unpack(mask, maskSize, out.mask, (size_t)W * (size_t)H)) return false;
+	out.w = W;
+	out.h = H;
+	out.row = row;
+	out.bottomUp = d.height > 0;
+	out.bits = std::move(d.bits);
 	return true;
+}
+} // namespace
+
+bool HdUi::Get(int i, Big &out) const
+{
+	out = Big();
+	if (i < 0 || (size_t)i >= m_all.size()) return false;
+	const Entry &e = m_all[(size_t)i];
+	return Unjpeg(m_file.data() + e.jpeg, e.jpegSize, m_file.data() + e.mask, e.maskSize, e.w * e.scale, e.h * e.scale, out);
+}
+
+bool HdUi::Get(int i, Picture &out) const
+{
+	Big b;
+	out = Picture();
+	if (!Get(i, b)) return false;
+	out.Create(b.w, b.h, 255);
+	if (out.Empty()) return false;
+	for (int y = 0; y < b.h; y++) {
+		const uint8_t *s = b.bits.data() + b.row * (size_t)(b.bottomUp ? b.h - 1 - y : y);
+		uint8_t *q = out.At(0, y);
+		for (int x = 0; x < b.w; x++, s += 3, q += 4) { q[0] = s[2]; q[1] = s[1]; q[2] = s[0]; }
+	}
+	for (size_t k = 0; k < b.mask.size(); k++) out.px[k * 4 + 3] = b.mask[k];
+	return true;
+}
+
+// ---------------------------------------------------------------- HDG1: the folder
+std::string HdUi::NameOf(int w, int h, const uint16_t *px)
+{
+	std::vector<uint8_t> b((size_t)w * (size_t)h * 2);
+	for (size_t i = 0; i < b.size() / 2; i++) {
+		const uint16_t v = (uint16_t)(px[i] & 0x7fff);
+		b[i * 2] = (uint8_t)v;
+		b[i * 2 + 1] = (uint8_t)(v >> 8);
+	}
+	char s[64];
+	std::snprintf(s, sizeof s, "%dx%d_%08lx%08lx.hdp", w, h, (unsigned long)crc32(crc32(0, nullptr, 0), b.data(), (uInt)b.size()), (unsigned long)adler32(adler32(0, nullptr, 0), b.data(), (uInt)b.size()));
+	return s;
+}
+
+bool HdUi::Load(const std::string &path, const std::string &name, int w, int h, Big &out, int &scale)
+{
+	constexpr size_t kHead = 44;
+	out = Big();
+	std::ifstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
+	const std::streamoff n = f ? (std::streamoff)f.tellg() : -1;
+	if (n < (std::streamoff)kHead || n > (std::streamoff)(32u << 20)) return false;
+	std::vector<uint8_t> v((size_t)n);
+	f.seekg(0);
+	if (!f.read((char *)v.data(), n)) return false;
+	const uint8_t *p = v.data();
+	const uint32_t z = U32(p + 20), jpeg = U32(p + 32), mask = U32(p + 36);
+	if (std::memcmp(p, "PBHDPIC\n", 8) != 0 || U32(p + 8) != kPicVersion || U32(p + 12) != (uint32_t)w || U32(p + 16) != (uint32_t)h || z < 1 || z > 8) return false;
+	char sums[24];
+	std::snprintf(sums, sizeof sums, "_%08lx%08lx.", (unsigned long)U32(p + 24), (unsigned long)U32(p + 28));
+	if (name.find(sums) == std::string::npos) return false;     // (renamed by hand: it is for another picture)
+	if (jpeg > v.size() - kHead || mask != v.size() - kHead - jpeg) return false;
+	if (crc32(crc32(0, nullptr, 0), p + kHead, (uInt)(v.size() - kHead)) != U32(p + 40)) return false;
+	scale = (int)z;
+	return Unjpeg(p + kHead, jpeg, p + kHead + jpeg, mask, w * (int)z, h * (int)z, out);
 }
 
 } // namespace housing

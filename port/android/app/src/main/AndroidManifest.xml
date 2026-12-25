@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- AND1 (docs/PORT_ANDROID.md). No permission is asked for: the disc image comes through the system's file picker -->
+<!-- AND1, ISO2 (docs/PORT_ANDROID.md). The disc image comes through the system's file picker, which needs no permission. INTERNET (given without a
+     question) is used for one thing: a download from a URL the player has typed or pasted. http too, because the player's own server may have no more -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- HDP1 (HdService.java): the HD pictures are made on while the phone is locked -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-feature android:glEsVersion="0x00020000" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -10,6 +18,7 @@
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme"
         android:appCategory="game"
+        android:usesCleartextTraffic="true"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup"
         android:dataExtractionRules="@xml/backup_rules"
@@ -27,5 +36,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".HdService"
+            android:process=":hd"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

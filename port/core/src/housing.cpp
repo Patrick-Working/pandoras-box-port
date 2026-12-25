@@ -14,7 +14,7 @@ const CmdName kNames[] = {
 	{Cmd::Menu, "menu"}, {Cmd::Back, "back"}, {Cmd::Help, "help"}, {Cmd::Magnifier, "magnifier"}, {Cmd::Rotate, "rotate"},
 	{Cmd::RotateBack, "rotate-back"}, {Cmd::Flip, "flip"}, {Cmd::ViewLeft, "view-left"}, {Cmd::ViewRight, "view-right"}, {Cmd::Grid, "grid"},
 	{Cmd::Slow, "slow"}, {Cmd::Normal, "normal"}, {Cmd::Blue, "blue"}, {Cmd::Yellow, "yellow"}, {Cmd::Red, "red"}, {Cmd::Green, "green"},
-	{Cmd::Eraser, "eraser"}, {Cmd::ClearAll, "clear-all"}, {Cmd::Fast, "fast"}, {Cmd::Animate, "animate"}, {Cmd::Labels, "labels"}, {Cmd::Hd, "hd"}, {Cmd::Restart, "restart"}, {Cmd::Free, "free"},
+	{Cmd::Eraser, "eraser"}, {Cmd::ClearAll, "clear-all"}, {Cmd::Fast, "fast"}, {Cmd::Animate, "animate"}, {Cmd::Labels, "labels"}, {Cmd::Hd, "hd"}, {Cmd::HdPack, "hd-pack"}, {Cmd::HdWork, "hd-work"}, {Cmd::HdGui, "hd-gui"}, {Cmd::HdAll, "hd-all"}, {Cmd::HdStart, "hd-start"}, {Cmd::HdStop, "hd-stop"}, {Cmd::HdClose, "hd-close"}, {Cmd::Restart, "restart"}, {Cmd::Free, "free"},
 		 {Cmd::Remove, "remove"}, {Cmd::Pause, "pause"}, {Cmd::Hint, "hint"}, {Cmd::Row0, "row0"}, {(Cmd)101, "row1"}, {(Cmd)102, "row2"}, {(Cmd)103, "row3"},
 	{(Cmd)104, "row4"}, {(Cmd)105, "row5"}, {(Cmd)106, "row6"}, {(Cmd)107, "row7"},
 };
@@ -128,7 +128,7 @@ Layout Arrange(const State &s, double units)
 	Split(s.play, rtop, rrest);
 	// the open menu's rows: copper plates one below the other on the box's wood
 	for (size_t i = 0; i < s.rows.size(); i++) {
-		const double n = (double)s.rows.size(), h = std::min(62.0, 364 / n), y = kMenuY + 90 + (364 - h * n) / 2 + h * (double)i;   // (seven rows: 48 units each)
+		const double n = (double)s.rows.size(), h = s.page ? (n > 2 ? 52 : 58) : std::min(62.0, 364 / n), y = s.page ? kMenuY + kMenuH - 22 - h * (n - (double)i) : kMenuY + 90 + (364 - h * n) / 2 + h * (double)i;   // (seven rows: 48 units each; PAGE: at the foot, the words stand above)
 		l.rows.push_back(RowPlace{s.rows[i], kMenuX + kMenuW / 2.0 - 122, y + 2, kMenuX + kMenuW / 2.0 + 122, y + h - 2});
 	}
 	const double door = units - kPost, c = door / 2;
@@ -284,14 +284,139 @@ void Housing::Dress(std::vector<Item> &v)
 	}
 }
 
+// ---- HDP1: the box "HD Textures"
+namespace {
+std::string Percent(double share) { return std::to_string((int)(std::min(1.0, std::max(0.0, share)) * 100)) + " %"; }
+std::string RowText(const HdWork::State &n)
+{
+	const std::string what = n.gui ? "HD Interface: " : "HD Textures: ";
+	if (n.kind == HdWork::Works) return what + Percent(n.share);
+	if (n.kind == HdWork::Waits) return what + Percent(n.share) + ", Waiting";
+	if (n.kind == HdWork::Finished && !n.gui) return "HD Textures: Finished";
+	return "Process HD Textures Now";
+}
+}
+
+// the title, the sentences, and last the line under the bar ("": no bar)
+std::vector<std::string> Housing::PageWords() const
+{
+	const HdWork::State &n = m_now;
+	const bool runs = n.kind == HdWork::Works || n.kind == HdWork::Waits, on = !runs && n.kind != HdWork::Finished && n.share > 0;
+	const std::string stay = " The puzzles' own pictures stay as they are.";
+	const std::string more = n.timeAll.empty() ? "" : "Everything: also the map and the cities, " + n.timeAll + "." + stay;
+	const std::string bar = Percent(n.share) + (n.time.empty() ? "" : ", " + n.time);
+	std::vector<std::string> v{"HD Textures"};
+	auto say = [&v](const std::string &t) { if (!t.empty()) v.push_back(t); };
+	if (n.kind == HdWork::Finished) {
+		say(n.gui ? "The interface is finished." : "All pictures are finished: the interface, the map and the cities." + stay);
+		if (n.gui) say(more);
+		say(n.gui ? "" : Percent(1));
+	} else if (runs) {
+		say(n.kind == HdWork::Waits ? n.why : "You can play on, use other apps or lock the screen. New pictures are shown at once.");
+		say(n.gui ? "Now: the interface only." : "Now: the interface, the map and the cities." + stay);
+	} else {
+		if (n.kind == HdWork::Failed) say(n.why);
+		if (on && !n.gui) say("Everything is not finished, and goes on where it was." + stay);
+		if (!on) {
+			if (n.kind != HdWork::Failed) say("Makes the game's pictures four times finer, on this device, from your own disc.");
+			if (!n.timeGui.empty()) say("Interface: buttons, panels and boxes, " + n.timeGui + ".");
+		}
+		if (!on || n.gui) say(more);
+	}
+	if (runs) v.push_back(bar);
+	else if (on) v.push_back((n.gui ? "Interface: " : "Everything: ") + bar);
+	else if (n.kind != HdWork::Finished || n.gui) v.push_back("");
+	return v;
+}
+
+void Housing::PaintPage(Picture &o) const
+{
+	const double s = m_s, cx = kMenuW / 2.0 * s;
+	const std::vector<std::string> words = PageWords();
+	const uint32_t copper = 0xe29854, pale = 0xd6b08a;
+	Art::TextCentred(o, cx, 106 * s, words[0], 24 * s, copper);
+	const double top = m_layout.rows.empty() ? kMenuH : m_layout.rows.front().y0 - kMenuY;   // (the first button; the bar stands above it)
+	double size = 17.5, step = 22, y = 0;
+	const double room = top - (words.back().empty() ? 8 : 64) - 126;
+	for (;; size -= .5, step -= .6) {                           // (three buttons: less room, smaller letters)
+		int lines = 0;
+		for (size_t i = 1; i + 1 < words.size(); i++) lines += (int)Art::Wrap(words[i], size * s, 390 * s).size();
+		const double h = lines * step + ((double)words.size() - 3) * 5;
+		y = 126 + step / 2 + std::max(0.0, std::min(14.0, (room - h) / 2));
+		if (h <= room || size < 13) break;
+	}
+	for (size_t i = 1; i + 1 < words.size(); i++) {
+		for (const std::string &t : Art::Wrap(words[i], size * s, 390 * s)) { Art::TextCentred(o, cx, y * s, t, size * s, pale); y += step; }
+		y += 5;
+	}
+	if (words.back().empty()) return;
+	// the bar: a trough cut into the wood, light at its lower right edge, and copper in it
+	const double bx = 71, bw = kMenuW - 142.0, by = top - 60, bh = 26, part = m_now.kind == HdWork::Finished ? 1 : std::min(1.0, std::max(0.0, m_now.share));
+	auto fill = [&](double x0, double y0, double x1, double y1, auto colour) {
+		const int a = (int)(x0 * s + .5), b = (int)(x1 * s + .5), c = (int)(y0 * s + .5), d = (int)(y1 * s + .5);
+		for (int py = std::max(0, c); py < std::min(o.h, d); py++)
+			for (int px = std::max(0, a); px < std::min(o.w, b); px++) colour(o.At(px, py), (py + .5 - c) / std::max(1, d - c));
+	};
+	auto flat = [](int r, int g, int b) { return [=](uint8_t *p, double) { p[0] = (uint8_t)r; p[1] = (uint8_t)g; p[2] = (uint8_t)b; }; };
+	fill(bx, by, bx + bw, by + bh, flat(150, 88, 44));
+	fill(bx, by, bx + bw - 1.5, by + bh - 1.5, flat(24, 9, 4));
+	fill(bx + 1.5, by + 1.5, bx + bw - 1.5, by + bh - 1.5, flat(44, 18, 9));
+	fill(bx + 4, by + 4, bx + 4 + (bw - 8) * part, by + bh - 4, [](uint8_t *p, double q) {
+		const double li = 1.12 - .45 * q + (q < .12 ? .2 : 0) - (q > .88 ? .2 : 0);
+		p[0] = (uint8_t)std::min(255.0, 228 * li); p[1] = (uint8_t)std::min(255.0, 142 * li); p[2] = (uint8_t)std::min(255.0, 62 * li);
+	});
+	Art::TextCentred(o, cx, (by + bh + 17) * s, words.back(), 18 * s, pale);
+}
+
+void Housing::NewSharp(std::shared_ptr<const HdUi> hd, Directory *screens)
+{
+	m_art.UseSharp(std::move(hd));                              // (which picture belongs to which button is looked up when it is read: all anew)
+	m_menuBox = Picture();
+	LoadArt(screens);
+	m_rev[2]++;
+}
+
+bool Housing::TakePack()
+{
+	if (!m_packAsked || !m_steps.empty() || pbwin::InputPending() || MenuOpen()) return false;
+	m_packAsked = false;
+	return true;
+}
+
 bool Housing::Update()
 {
 	ReadGame(m_state, m_magnifier);
 	auto without = [this](Cmd c) { m_state.nav.erase(std::remove_if(m_state.nav.begin(), m_state.nav.end(), [c](const Item &i) { return i.cmd == c; }), m_state.nav.end()); };
 	if (m_plant == Plant::Neither) without(Cmd::Help);
 	if (m_plant == Plant::Lost && !m_state.play.empty()) m_state.play.erase(m_state.play.begin());
+	m_state.page = false;
+	if (m_state.rows.empty()) m_page = false;
+	else if (m_work) {
+		m_now = m_work->Now();
+		if (m_page) {
+			m_state.page = true;
+			m_state.rows.clear();
+			const bool runs = m_now.kind == HdWork::Works || m_now.kind == HdWork::Waits;
+			if (runs) m_state.rows.push_back(Item{Cmd::HdStop, Sign::Menu, "Stop", "", false});
+			else {
+				const bool on = m_now.kind != HdWork::Finished && m_now.share > 0;   // (stopped: the same goes on; from the interface alone one may go over to all)
+				if (on) m_state.rows.push_back(Item{Cmd::HdStart, Sign::Menu, "Go On", "", false});
+				else if (!m_now.timeGui.empty()) m_state.rows.push_back(Item{Cmd::HdGui, Sign::Menu, "Interface Only (Fast)", "", false});
+				if (!m_now.timeAll.empty() && !(on && !m_now.gui)) m_state.rows.push_back(Item{Cmd::HdAll, Sign::Menu, "Everything (Slow)", "", false});
+			}
+			if (m_packRow) {
+				m_state.rows.push_back(Item{Cmd::HdPack, Sign::Menu, "Load HD Pack", "", false});
+				m_state.rows.back().grey = runs;                  // (two at once would write the same files)
+			}
+			m_state.rows.push_back(Item{Cmd::HdClose, Sign::Menu, "Back", "", false});
+		}
+	}
+	if (!m_page) {
+	if (!m_state.rows.empty() && m_work) m_state.rows.push_back(Item{Cmd::HdWork, Sign::Menu, RowText(m_now), "", false});
+	if (!m_state.rows.empty() && m_packRow && !m_work) m_state.rows.push_back(Item{Cmd::HdPack, Sign::Menu, "Load HD Pack", "", false});
 	if (!m_state.rows.empty() && m_art.Sharp()) m_state.rows.push_back(Item{Cmd::Hd, Sign::Menu, std::string("HD Graphics: ") + (HdOn() ? "On" : "Off"), "", false});
 	if (!m_state.rows.empty()) m_state.rows.push_back(Item{Cmd::Labels, Sign::Menu, std::string("Button Labels: ") + (m_labels ? "On" : "Off"), "", false});
+	}
 	Dress(m_state.nav);
 	Dress(m_state.play);
 	TakeNote();
@@ -314,6 +439,8 @@ bool Housing::Update()
 	};
 	for (const Place &p : m_layout.left) add(look[0], p.item);
 	for (const RowPlace &p : m_layout.rows) add(look[2], p.item);
+	if (m_state.page) for (const std::string &t : PageWords()) look[2] += t + "\n";
+	if (m_state.page) look[2] += std::to_string((int)(m_now.share * 1000));
 	if (m_layout.plate) look[0] += m_state.title + "\n" + m_note + "\n" + m_state.foot;
 	for (const Place &p : m_layout.right) add(look[1], p.item);
 	bool changed = false;
@@ -416,11 +543,12 @@ Picture Housing::PaintMenu()
 	const int d = (int)(48 * s + .5);
 	const Picture disc = m_art.HasFaces(0x36) ? m_art.Face(0x36, 0, d, d, false, false) : m_art.Button(d, Sign::Menu, Look::Normal);
 	o.Blend(disc, (int)(241 * s - disc.w / 2.0 + .5), (int)(48 * s - disc.h / 2.0 + .5));
+	if (m_state.page) PaintPage(o);
 	for (const RowPlace &r : m_layout.rows) {
 		const bool down = r.item.cmd == m_held && m_inside, lit = r.item.cmd == m_hover || r.item.lit;
 		const double cx = ((r.x0 + r.x1) / 2 - kMenuX) * s, cy = ((r.y0 + r.y1) / 2 - kMenuY) * s, W = (r.x1 - r.x0) * s, H = 48 * s, push = down ? 1.6 * s : 0;
 		if (m_art.HasFaces(Art::kPlateKey)) {
-			const Picture p = m_art.Face(Art::kPlateKey, (down ? 1 : 0) + (lit ? 2 : 0), (int)(W + .5), (int)(H + .5), false, false);
+			const Picture p = m_art.Face(Art::kPlateKey, (down ? 1 : 0) + (lit ? 2 : 0), (int)(W + .5), (int)(H + .5), r.item.grey, false);
 			o.Blend(p, (int)(cx - p.w / 2.0 + .5), (int)(cy - p.h / 2.0 + .5));
 		} else {
 			Picture bar;
@@ -430,8 +558,8 @@ Picture Housing::PaintMenu()
 		double size = 19 * s;
 		const double k = Art::TextWidth(r.item.label, size), room = W - 44 * s;
 		if (k > room) size *= room / k;
-		Art::TextCentred(o, cx - 2 * s + push + .8 * s, cy - 1.5 * s + push + .8 * s, r.item.label, size, 0xffd096, false);   // (dark, a light edge at the lower right, as the game's buttons have it)
-		Art::TextCentred(o, cx - 2 * s + push, cy - 1.5 * s + push, r.item.label, size, 0x3f0f00, false);
+		Art::TextCentred(o, cx - 2 * s + push + .8 * s, cy - 1.5 * s + push + .8 * s, r.item.label, size, r.item.grey ? 0x9a7a60 : 0xffd096, false);   // (dark, a light edge at the lower right, as the game's buttons have it)
+		Art::TextCentred(o, cx - 2 * s + push, cy - 1.5 * s + push, r.item.label, size, r.item.grey ? 0x4a3020 : 0x3f0f00, false);
 	}
 	return o;
 }
@@ -503,7 +631,7 @@ void Housing::Tell(Cmd c)
 bool Housing::CanPress(Cmd c) const
 {
 	for (const RowPlace &r : m_layout.rows)
-		if (r.item.cmd == c) return true;
+		if (r.item.cmd == c) return !r.item.grey;
 	for (const auto *v : {&m_layout.left, &m_layout.right})
 		for (const Place &p : *v)
 			if (p.item.cmd == c) return !p.item.grey && !m_state.box;
@@ -537,6 +665,15 @@ bool Housing::PointerUp(double x, double y)
 	return true;
 }
 
+bool Housing::PressTurn(double x, double y)
+{
+	Update();
+	const Cmd c = HitTest(x, y);
+	if (c != Cmd::Rotate && c != Cmd::RotateBack && c != Cmd::Flip) return false;
+	if (CanPress(c)) Fire(c);
+	return true;
+}
+
 void Housing::PointerCancel()
 {
 	m_down = m_inside = false;
@@ -560,6 +697,17 @@ void Housing::Fire(Cmd c)
 	}
 	if (c == Cmd::Labels) { m_labels = !m_labels; return; }   // the menu stays open and shows it
 	if (c == Cmd::Hd) { SetHd(!HdOn()); return; }
+	if (c == Cmd::HdWork) { m_page = true; return; }           // (its box stands where the menu was; a press beside it closes both)
+	if (c == Cmd::HdClose) { m_page = false; return; }
+	if (c == Cmd::HdGui || c == Cmd::HdAll || c == Cmd::HdStart) { if (m_work) m_work->Start(c == Cmd::HdStart ? m_now.gui : c == Cmd::HdGui); return; }
+	if (c == Cmd::HdStop) { if (m_work) m_work->Stop(); return; }
+	if (c == Cmd::HdPack) {                                    // the menu closes as with a press beside it, then the pages come
+		if (!m_steps.empty()) return;
+		m_packAsked = true;
+		m_steps.push_back(Step{Step::KeyDown, 0, 0, pbwin::VK_ESCAPE});
+		m_steps.push_back(Step{Step::KeyUp, 0, 0, pbwin::VK_ESCAPE});
+		return;
+	}
 	if (!m_steps.empty()) return;                              // the last press is still on its way
 	for (const Step &s : StepsOf(c)) m_steps.push_back(s);
 }

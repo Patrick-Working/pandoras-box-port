@@ -762,6 +762,20 @@ bool CMapScreen::Paint(const PAINTSTRUCT &ps)   // 0x422130
 	return StatusBarDraw();
 }
 
+void CMapScreen::Shown(ShownPictures &o) const   // PORT (HDG1): as Paint 0x422130
+{
+	const GameState *g = Game();
+	if (!m_f99 || !g) return CScreen::Shown(o);
+	AddShown(o, m_surf88, 0, 0);
+	const int cur = std::max(1, std::min(7, (int)g->m_nLevel)) - 1;
+	for (int i = 0; i < 7; i++) {
+		const Surface &s = i < cur ? m_iconUp[i] : i > cur ? m_iconDown[i] : m_current;
+		AddShown(o, s, RECT{0, 0, s.Width(), s.Height()}, kIcons[i].pos.x, kIcons[i].pos.y, false, i != cur);
+	}
+	for (unsigned id : m_vec0c)
+		if (const CScreenObject *p = FW().Obj(id)) p->Shown(o);
+}
+
 LRESULT CMapScreen::HandleMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp, bool def)   // 0x422560 (partial row in src_tu)
 {
 	// PORT15 (docs/PORT_M15.md job 3e): the sea creatures on every WM_TIMER (the map's 100 ms timer). One moves: its strip runs on

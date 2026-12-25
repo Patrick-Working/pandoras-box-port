@@ -313,6 +313,23 @@ bool CBitmap::Draw(const PAINTSTRUCT &ps)   // 0x503d90 (equivalent row): the pa
 	return true;
 }
 
+void AddShown(ShownPictures &o, const Surface &s, const RECT &src, int x, int y, bool button, bool mask)   // PORT (HDG1)
+{
+	if (!s.HasPixels() || src.left < 0 || src.top < 0 || src.right > s.Width() || src.bottom > s.Height() || src.right <= src.left || src.bottom <= src.top) return;
+	ShownPicture p;
+	p.s = &s;
+	p.src = src;
+	p.x = x;
+	p.y = y;
+	p.clip = RECT{x, y, x + src.right - src.left, y + src.bottom - src.top};
+	p.button = button;
+	p.mask = mask;
+	o.push_back(p);
+}
+void AddShown(ShownPictures &o, const Surface &s, int x, int y) { AddShown(o, s, RECT{0, 0, s.Width(), s.Height()}, x, y, false, false); }
+
+void CBitmap::Shown(ShownPictures &o) const { if (m_bShown) AddShown(o, m_image, m_rc.left, m_rc.top); }
+
 void CBitmap::MouseEnter(const POINT &) { StatusBarSetText(m_status); }   // 0x503e50
 
 LRESULT CBitmap::HandleMsg(HWND h, UINT msg, WPARAM w, LPARAM l, bool d)   // 0x503e60
@@ -950,6 +967,20 @@ bool CButton::Draw(const PAINTSTRUCT &ps)   // 0x501310 (equivalent row)
 	return true;
 }
 
+void CButton::Shown(ShownPictures &o) const   // PORT (HDG1): the face Draw 0x501310 takes; none while a strip runs or the button is greyed
+{
+	if (!m_bShown || f2dd || m_bAnimating) return;
+	int st = (m_bSelected || f2da || m_bPressedLook) ? 1 : 0;
+	if (m_bHover && ((st ? m_face[3] : m_face[2]).HasPixels() || !m_face[1].HasPixels())) st += 2;
+	const int w = m_rc.right - m_rc.left, h = m_rc.bottom - m_rc.top;
+	const size_t n = o.size();
+	if (m_face[1].HasPixels()) AddShown(o, m_face[st], RECT{0, 0, m_face[st].Width(), m_face[st].Height()}, m_rc.left, m_rc.top, true, m_mask[st].HasPixels() || (m_bMaskOnly && m_mask[0].HasPixels()));
+	else AddShown(o, m_face[0], RECT{m_nStripW * st, 0, m_nStripW * st + w, h}, m_rc.left, m_rc.top, true, m_mask[0].HasPixels());
+	if (o.size() == n) return;
+	o.back().clip.right = std::min(o.back().clip.right, m_rc.left + w);   // (a city's puzzle buttons are a column narrower than their picture)
+	o.back().clip.bottom = std::min(o.back().clip.bottom, m_rc.top + h);
+}
+
 // ================================================================ CListBox (TU 120)
 CListBox::CListBox()   // 0x4fde00
 {
@@ -1121,6 +1152,15 @@ bool CListBox::Draw(const PAINTSTRUCT &ps)   // 0x504ab0
 		m24.Bevel(&r, true);
 	}
 	return true;
+}
+
+void CListBox::Shown(ShownPictures &o) const   // PORT (HDG1)
+{
+	if (!m_bShown || !m_callback) return;
+	AddShown(o, m_frame, RECT{0, 0, std::min((int)(m_rc.right - m_rc.left), m_frame.Width()), std::min((int)(m_rc.bottom - m_rc.top), m_frame.Height())}, m_rc.left, m_rc.top, false, false);
+	if (!m_hasBar) return;
+	AddShown(o, m_up[m_pressed == -2 && m_nHot == -2], m_rc.right - 0x17, m_rc.top);
+	AddShown(o, m_down[m_pressed == -3 && m_nHot == -3], m_rc.right - 0x17, m_rc.bottom - 0x17);
 }
 
 void CListBox::DrawScrollBar(HDC dc, bool a, bool b)   // 0x504e70 (equivalent row)

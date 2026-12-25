@@ -97,6 +97,20 @@ private:
 	size_t m_n, m_pos = 0;
 };
 
+// PORT (HDG1, docs/PORT_HDUI.md): one picture of the disc as a screen or a box puts it into the frame, told by whoever paints it. Only looked at, and only by
+// the wide view: the game itself never asks
+struct ShownPicture {
+	const Surface *s = nullptr;
+	pbwin::RECT src{};              // the part of S that is one picture (a state of a strip)
+	int x = 0, y = 0;               // where its upper left corner lies
+	pbwin::RECT clip{};             // only this part of the frame is drawn (the text of a help box is scrolled)
+	bool button = false;            // its edges show what lies round it, too
+	bool mask = false;              // laid over through an alpha map
+};
+using ShownPictures = std::vector<ShownPicture>;
+void AddShown(ShownPictures &o, const Surface &s, int x, int y);          // all of S; nothing when it has no pixels
+void AddShown(ShownPictures &o, const Surface &s, const pbwin::RECT &src, int x, int y, bool button, bool mask);
+
 // ---------------------------------------------------------------- the screen objects
 class CScreenObject {   // vtable 0x586694, 0x30 bytes
 public:
@@ -119,6 +133,7 @@ public:
 	virtual bool Draw(const pbwin::PAINTSTRUCT &) { return true; }       // slot 14 0x423c30
 	virtual void SetRect(const pbwin::RECT &r);                          // slot 15 0x507120
 	pbwin::RECT *GetRect() { return &m_rc; }                             // slot 16 0x423c40
+	virtual void Shown(ShownPictures &) const {}                         // PORT (HDG1)
 
 	int Id() const { return m_nId; }
 	int m_nId = 0;                  // +0x04
@@ -192,6 +207,7 @@ public:
 	void MouseEnter(const pbwin::POINT &) override;                      // 0x503e50
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x503e60
 	bool Draw(const pbwin::PAINTSTRUCT &ps) override;                    // 0x503d90
+	void Shown(ShownPictures &o) const override;
 	void Fire();
 	bool SetImage(const std::string &name, Directory *src);              // 0x503970 (M9)
 	void SetCommand(unsigned c) { m_command = c; }                       // 0x503ff0
@@ -232,6 +248,7 @@ public:
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x500880
 	bool Draw(const pbwin::PAINTSTRUCT &ps) override;                    // 0x501310 (equivalent row)
 	void SetRect(const pbwin::RECT &r) override;                         // 0x4ff820
+	void Shown(ShownPictures &o) const override;
 	void Fire();                                                         // 0x500150
 	void SetHover(bool h);                                               // 0x4ff660 (sets the checked state; the old name)
 	// EVT2: the radio buttons' strips (PUZZLES ONLY / gallery type buttons): a checked change plays the in or out strip
@@ -320,6 +337,7 @@ public:
 	void MouseLeave(const pbwin::POINT &pt) override;                    // 0x505a90
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x505dd0
 	bool Draw(const pbwin::PAINTSTRUCT &ps) override;                    // 0x504ab0
+	void Shown(ShownPictures &o) const override;
 	void SetItemCallback(ItemProc cb, int itemHeight, uint32_t color);   // 0x5040b0
 	void Clear();                                                        // 0x504600
 	void SetItem(unsigned key, void *data, bool redraw);                 // 0x5046b0
@@ -396,6 +414,7 @@ public:
 	virtual bool Leave(int next);                                        // slot 10 0x4fb380
 	virtual pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def);   // slot 11 0x4fa190 (equivalent row)
 	virtual bool Paint(const pbwin::PAINTSTRUCT &ps);                    // slot 12 0x4fb410
+	virtual void Shown(ShownPictures &o) const;                          // PORT (HDG1): in the order of Paint, the lowest first
 	bool SetFocusObject(int id);                                         // 0x4f9ff0
 	bool ReinsertObject(int id);                                         // 0x4f9b80 (quirk kept: a no-op reorder)
 	void Capture(int id);                                                // 0x4fae10
@@ -436,6 +455,7 @@ public:
 	virtual bool OnEscape() { return false; }                            // PORT (PUN1): true = the box takes Esc itself
 	void Resize(pbwin::RECT r);                                          // 0x4f42f0
 	void CenterOnMain();                                                 // 0x4f43b0
+	virtual void Shown(ShownPictures &o) const;                          // PORT (HDG1): in the box's own pixels
 	int m_screenId;                 // +0x04
 	pbwin::HWND m_hWnd = nullptr;   // +0x08
 	int fc = 0;                     // +0x0c result
@@ -455,6 +475,7 @@ public:
 	bool Destroy() override;                                             // 0x4f63c0
 	bool PaintDlg(const pbwin::PAINTSTRUCT &ps) override;                // 0x4f4e30 (equivalent row)
 	void LayoutButtons();                                                // 0x4f50a0
+	void Shown(ShownPictures &o) const override;
 	std::string m_text;
 	int m_type = 0;
 	pbwin::HFONT m_font = nullptr;
@@ -480,6 +501,8 @@ public:
 	void MouseLeave(const pbwin::POINT &p) override;                     // slot 12 0x509270
 	pbwin::LRESULT HandleMsg(pbwin::HWND h, pbwin::UINT msg, pbwin::WPARAM wp, pbwin::LPARAM lp, bool def) override;   // 0x508370
 	bool Draw(const pbwin::PAINTSTRUCT &ps) override;                    // slot 14 0x508930
+	void Shown(ShownPictures &o) const override;
+	int ScrolledBy() const;                                              // PORT (HDG1): pixels of the text above the view
 	void SetRect(const pbwin::RECT &r) override;                         // slot 15 0x507e00
 	void OpenFile(const std::string &name);                              // 0x507ee0
 	void ShowTopic(const std::string &topic);                            // 0x507fe0
