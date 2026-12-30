@@ -77,6 +77,7 @@ struct State {
 	DWORD paintAdd = 0;         // EVT2: the paint steps added to timeGetTime (Config::paintStepMs)
 	HWND lastPaint = nullptr;   // EVT2: the window of the WM_PAINT the last plain PeekMessage(PM_REMOVE) returned (null: other / idle)
 	long paintChain = 0;        // PORT26: repaints of lastPaint after the chain's first (EventHooks::paintBreak, docs/EVENT_LOG.md v8)
+	bool paintHeld = false;   // GLT1 (win_queue.cpp): a window that asks for its next picture while it paints had to wait once
 
 	std::map<std::string, std::unique_ptr<Class>> classes;   // key: upper-case name
 	std::map<uintptr_t, std::unique_ptr<Wnd>> windows;

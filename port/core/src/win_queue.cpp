@@ -648,7 +648,16 @@ BOOL PeekMessageInner(MSG *m, HWND h, UINT min, UINT max, UINT flags)
 		return 1;
 	}
 	if (RangeMatch(WM_PAINT, min, max)) {
-		if (Wnd *p = FindPaint(h)) {
+		Wnd *p = FindPaint(h);
+		// GLT1 (the owner, 2026-12-27: the program stood still after the timed puzzle's bonus): the glint on the puzzle's button asks for the
+		// next picture in every paint, so the queue never ran empty: no timer, no idle pass, and a new screen was held back for ever. After
+		// three paints of the same window in a row the timers and one idle pass come first. Only with a real clock: the comparisons with the
+		// original count the paints
+		if (p && remove && !h && !min && !max && s.lastPaint == p->h && s.paintChain >= 2 && s.platform->RealClock()) {
+			s.paintHeld = true;
+			p = nullptr;
+		}
+		if (p) {
 			*m = MSG();
 			m->hwnd = p->h;
 			m->message = WM_PAINT;
@@ -691,6 +700,8 @@ BOOL GetMessageA(MSG *m, HWND h, UINT min, UINT max)
 	for (;;) {
 		if (PeekMessageA(m, h, min, max, PM_REMOVE)) return m->message != WM_QUIT;
 		uint32_t wait = std::min(NextTimerDelay(), s.platform->NextDeadline());
+		if (s.paintHeld) wait = std::min<uint32_t>(wait, 1);   // GLT1
+		s.paintHeld = false;
 		s.platform->Wait(wait);
 	}
 }

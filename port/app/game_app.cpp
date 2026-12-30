@@ -36,7 +36,7 @@ namespace pbapp {
 namespace fs = std::filesystem;
 using namespace pbwin;
 
-const char *const kVersion = "0.5.3";
+const char *const kVersion = "0.5.4";
 
 namespace {
 
